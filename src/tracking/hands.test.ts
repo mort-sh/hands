@@ -80,3 +80,34 @@ describe('frame smoothing default', () => {
     expect(make().tuning.upsample).toBe(true);
   });
 });
+
+describe('pinch v2 migration of saved tunings', () => {
+  const make = () => new HandsController(new Editor(), { marquee: null, pointerHoverId: null, hands: [], paused: false, version: 0 }, 'camera', new PerfStats());
+  const saved = () => JSON.parse(localStorage.getItem('hands.tuning')!) as { pinch: Record<string, number> };
+  beforeEach(() => localStorage.clear());
+
+  it('old defaults are replaced by the new ones silently, once', () => {
+    localStorage.setItem('hands.tuning', JSON.stringify({ pinch: { enter: 0.32, exit: 0.45, releaseMs: 60 }, cursorSpeed: 1.5 }));
+    const h = make();
+    expect(h.pinchMigration).toBe('defaults');
+    expect(h.tuning.pinch).toEqual({ enter: 0.22, exit: 0.32, release: 0.07, releaseMs: 15 });
+    expect(h.tuning.cursorSpeed).toBe(1.5);
+    expect(saved().pinch.release).toBe(0.07);
+    expect(make().pinchMigration).toBe('none');
+  });
+
+  it('a slider choice keeps its sensitivity, gets the new release behaviour, and is reported', () => {
+    localStorage.setItem('hands.tuning', JSON.stringify({ pinch: { enter: 0.38, exit: 0.51, releaseMs: 60 } }));
+    const h = make();
+    expect(h.pinchMigration).toBe('custom');
+    expect(h.tuning.pinch).toEqual({ enter: 0.38, exit: 0.51, release: 0.07, releaseMs: 15 });
+    expect(make().pinchMigration).toBe('none');
+  });
+
+  it('a v2 tuning is loaded as saved', () => {
+    make().setTuning({ pinch: { enter: 0.18, release: 0.05 } });
+    const h = make();
+    expect(h.pinchMigration).toBe('none');
+    expect(h.tuning.pinch).toMatchObject({ enter: 0.18, release: 0.05 });
+  });
+});

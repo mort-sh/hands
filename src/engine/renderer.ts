@@ -12,6 +12,10 @@ export const THEME = {
   dot: 'rgba(205, 214, 235, 0.075)',
   accent: '#8db4ff',
   accentSoft: 'rgba(141, 180, 255, 0.16)',
+  /** Snap guides (alignment and equal spacing); same value as `--guide` in index.css. */
+  guide: '#ff4fc3',
+  /** Dark halo under the guides so they stay visible over light images. */
+  guideHalo: 'rgba(8, 10, 14, 0.6)',
   hover: 'rgba(226, 232, 245, 0.55)',
   placeholder: 'rgba(226, 232, 245, 0.05)',
   error: 'rgba(255, 128, 112, 0.5)',
@@ -43,6 +47,8 @@ export interface View {
 }
 
 const tmpRect: Rect = { x: 0, y: 0, width: 0, height: 0 };
+/** How far alignment guides are drawn past the aligned items, CSS px (drawing only). */
+const GUIDE_EXTEND_PX = 14;
 const FLASH_MS = 380;
 
 /**
@@ -274,6 +280,7 @@ export class Renderer {
       this.drawHover(ctx);
       this.drawSelection(ctx);
     }
+    this.drawGuides(ctx);
     const m = this.overlay.marquee;
     if (m) {
       ctx.fillStyle = THEME.accentSoft;
@@ -283,6 +290,90 @@ export class Renderer {
       ctx.strokeRect(m.x + 0.5, m.y + 0.5, m.width, m.height);
     }
     this.drawHands(ctx, now);
+  }
+
+  /**
+   * Smart guides, drawn above the selection outline and handles in their own colour: alignment
+   * lines (one CSS px) extended GUIDE_EXTEND_PX past the aligned items with short end caps,
+   * equal-spacing segments (two CSS px) with longer end ticks. Device-pixel aligned, each over a
+   * dark halo so they read on light and dark images alike. Allocation free.
+   */
+  private drawGuides(ctx: CanvasRenderingContext2D): void {
+    if (!this.editor.snapGuides.count) return;
+    const dpr = this.dpr;
+    const w = Math.max(1, Math.round(dpr));
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.lineCap = 'butt';
+    for (let spacing = 0; spacing < 2; spacing++) {
+      const lw = spacing ? 2 * w : w;
+      ctx.strokeStyle = THEME.guideHalo;
+      ctx.lineWidth = lw + 2 * w;
+      if (!this.guidePath(ctx, lw, spacing === 1)) continue;
+      ctx.stroke();
+      ctx.strokeStyle = THEME.guide;
+      ctx.lineWidth = lw;
+      this.guidePath(ctx, lw, spacing === 1);
+      ctx.stroke();
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  /**
+   * Builds the path of the alignment (or spacing) guides in device px for a stroke `w` device px
+   * wide. Returns false when there is none of that kind.
+   */
+  private guidePath(ctx: CanvasRenderingContext2D, w: number, spacing: boolean): boolean {
+    const g = this.editor.snapGuides;
+    const cam = this.editor.camera;
+    const k = cam.zoom * this.dpr;
+    const d = this.dpr;
+    // Odd widths sit on pixel centres, even widths on pixel edges: crisp either way.
+    const off = w % 2 === 1 ? 0.5 : 0;
+    const ext = GUIDE_EXTEND_PX * d;
+    let any = false;
+    ctx.beginPath();
+    for (let i = 0; i < g.count; i++) {
+      const s = g.list[i]!;
+      if ((s.kind === 'spacing') !== spacing) continue;
+      any = true;
+      const ax = s.axis === 'x';
+      // Coordinate of the line across its length (p) and the span along it (a..b), device px.
+      let p: number;
+      let a: number;
+      let b: number;
+      let cap: number;
+      if (!spacing) {
+        p = Math.round((s.pos - (ax ? cam.x : cam.y)) * k) + off;
+        a = Math.round((s.from - (ax ? cam.y : cam.x)) * k - ext);
+        b = Math.round((s.to - (ax ? cam.y : cam.x)) * k + ext);
+        cap = 3 * d;
+      } else {
+        p = Math.round((s.pos - (ax ? cam.y : cam.x)) * k) + off;
+        a = Math.round((s.from - (ax ? cam.x : cam.y)) * k);
+        b = Math.round((s.to - (ax ? cam.x : cam.y)) * k);
+        cap = 6 * d;
+      }
+      // Align guides on x are vertical lines; spacing gaps along x are horizontal segments.
+      const vertical = spacing !== ax;
+      const ea = a + off;
+      const eb = b - off;
+      if (vertical) {
+        ctx.moveTo(p, a);
+        ctx.lineTo(p, b);
+        ctx.moveTo(p - cap, ea);
+        ctx.lineTo(p + cap, ea);
+        ctx.moveTo(p - cap, eb);
+        ctx.lineTo(p + cap, eb);
+      } else {
+        ctx.moveTo(a, p);
+        ctx.lineTo(b, p);
+        ctx.moveTo(ea, p - cap);
+        ctx.lineTo(ea, p + cap);
+        ctx.moveTo(eb, p - cap);
+        ctx.lineTo(eb, p + cap);
+      }
+    }
+    return any;
   }
 
   private drawGrid(ctx: CanvasRenderingContext2D, vw: number, vh: number): void {

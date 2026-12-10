@@ -1,91 +1,175 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { RawHandInput } from './landmarks';
+import { PINCH_MIN_REACH, type RawHandInput } from './landmarks';
 import { HandPipeline, PinchLatch } from './pipeline';
 import { generateLandmarks, type SyntheticHand } from './synthetic';
 import { cloneTuning, DEFAULT_TUNING, type Tuning } from './tuning';
 
-const P = DEFAULT_TUNING.pinch; // enter 0.32, exit 0.45, releaseMs 60
+const P = DEFAULT_TUNING.pinch; // enter 0.22, release 0.07, exit 0.32, releaseMs 15
 
-describe('PinchLatch', () => {
+/** Deterministic noise in [−1, 1] (mulberry32). */
+function noise(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return (((t ^ (t >>> 14)) >>> 0) / 4294967296) * 2 - 1;
+  };
+}
+
+/**
+ * Feeds a ratio timeline (one entry per frame, `dt` ms apart, optional raw speed px/s per frame) and
+ * returns the engaged state after each frame.
+ */
+function play(l: PinchLatch, ratios: readonly number[], dt = 33, speed: number | readonly number[] = 0, t0 = 0): boolean[] {
+  return ratios.map((r, i) => {
+    l.update(r, true, P, t0 + i * dt, i, 0, typeof speed === 'number' ? speed : speed[i]!);
+    return l.engaged;
+  });
+}
+
+describe('PinchLatch (pinch v2)', () => {
   let l: PinchLatch;
   beforeEach(() => {
     l = new PinchLatch();
   });
 
   it('engages immediately below enter, with down on that frame only', () => {
-    l.update(0.31, true, P, 0, 10, 20);
+    l.update(0.21, true, P, 0, 10, 20);
     expect(l.engaged).toBe(true);
     expect(l.down).toBe(true);
     expect([l.startT, l.startX, l.startY]).toEqual([0, 10, 20]);
-    l.update(0.2, true, P, 16, 10, 20);
+    l.update(0.12, true, P, 16, 10, 20);
     expect(l.engaged).toBe(true);
     expect(l.down).toBe(false);
   });
 
-  it('does not engage inside the hysteresis band or when the gate fails', () => {
-    l.update(0.4, true, P, 0, 0, 0);
-    expect(l.engaged).toBe(false);
-    l.update(0.1, false, P, 16, 0, 0);
+  it('a fingertip gap that is not contact never engages; a failing gate (fist) never engages', () => {
+    expect(play(l, [0.6, 0.4, 0.3, 0.25, 0.23, 0.25])).toEqual([false, false, false, false, false, false]);
+    l.update(0.05, false, P, 400, 0, 0);
     expect(l.engaged).toBe(false);
   });
 
-  it('stays engaged inside the band without going pending', () => {
-    l.update(0.1, true, P, 0, 0, 0);
-    l.update(0.44, true, P, 16, 0, 0);
-    l.update(0.44, true, P, 200, 0, 0);
-    expect(l.engaged).toBe(true);
-    expect(l.pending).toBe(false);
-  });
-
-  it('releases only after releaseMs of open frames, measuring duration to the first open frame', () => {
-    l.update(0.1, true, P, 0, 0, 0);
-    l.update(0.1, true, P, 16, 0, 0);
-    l.update(0.6, true, P, 32, 0, 0); // first open frame
-    expect(l.engaged).toBe(true);
-    expect(l.pending).toBe(true);
-    expect(l.up).toBe(false);
-    l.update(0.6, true, P, 48, 0, 0);
-    l.update(0.6, true, P, 80, 0, 0); // 48 ms after the first open frame
-    expect(l.engaged).toBe(true);
-    l.update(0.6, true, P, 92, 0, 0); // 60 ms
-    expect(l.engaged).toBe(false);
+  it('learns the contact level from two-frame maxima and releases `release` above it', () => {
+    play(l, [0.5, 0.2, 0.1, 0.1, 0.1]);
+    expect(l.contact).toBeCloseTo(0.1, 9);
+    expect(l.releaseAt).toBeCloseTo(0.17, 9);
+    // 0.17 holds; two frames above it release on the second.
+    expect(play(l, [0.17, 0.12, 0.18, 0.18], 33, 0, 200)).toEqual([true, true, true, false]);
     expect(l.up).toBe(true);
-    expect(l.pending).toBe(false);
-    expect(l.duration).toBe(32);
-    l.update(0.6, true, P, 108, 0, 0);
-    expect(l.up).toBe(false);
   });
 
-  it('a single long open frame is not enough: needs two frames spanning releaseMs', () => {
-    l.update(0.1, true, P, 0, 0, 0);
-    l.update(0.9, true, P, 1000, 0, 0);
-    expect(l.engaged).toBe(true);
-    l.update(0.9, true, P, 1060, 0, 0);
+  it('a single jittery dip does not lower the contact level', () => {
+    play(l, [0.5, 0.2, 0.15, 0.15, 0.02, 0.15, 0.15]);
+    expect(l.contact).toBeCloseTo(0.15, 9);
+  });
+
+  it('slow open: releases on the frame the ratio crosses the threshold (opening-velocity cue)', () => {
+    const open = [0.5, 0.2, 0.1, 0.1, 0.1, 0.12, 0.14, 0.16, 0.18, 0.2, 0.24, 0.3];
+    const r = play(l, open);
+    expect(r.slice(1, 8).every(Boolean)).toBe(true);
+    expect(r[8]).toBe(false); // 0.18 > 0.17 with 0.16 already rising through the band
+    expect(r.slice(9).some(Boolean)).toBe(false);
+  });
+
+  it('fast open (one big step): the second open frame confirms, ≈ one frame later', () => {
+    const r = play(l, [0.5, 0.1, 0.1, 0.1, 0.9, 0.9, 0.9]);
+    expect(r).toEqual([false, true, true, true, true, false, false]);
+    expect(l.duration).toBe(99); // engage frame (33) → first open frame (132)
+  });
+
+  it('releaseMs 0 releases on the first open frame', () => {
+    const p0 = { ...P, releaseMs: 0 };
+    l.update(0.1, true, p0, 0, 0, 0);
+    l.update(0.1, true, p0, 33, 0, 0);
+    l.update(0.9, true, p0, 66, 0, 0);
     expect(l.up).toBe(true);
+  });
+
+  it('jitter around the engage threshold engages once and never flickers', () => {
+    const n = noise(1);
+    const ratios = Array.from({ length: 120 }, () => 0.22 + n() * 0.03);
+    const r = play(l, ratios, 16);
+    const first = r.indexOf(true);
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(r.slice(first).every(Boolean)).toBe(true);
+  });
+
+  it('a held pinch with ±0.03 jitter never releases', () => {
+    const n = noise(2);
+    const ratios = [0.5, ...Array.from({ length: 300 }, () => 0.12 + n() * 0.03)];
+    expect(play(l, ratios, 16).slice(1).every(Boolean)).toBe(true);
+  });
+
+  it('jitter around the release threshold releases once and does not re-engage (re-arm)', () => {
+    play(l, [0.5, 0.1, 0.1, 0.1]);
+    const n = noise(3);
+    const ratios = Array.from({ length: 120 }, () => 0.17 + n() * 0.02);
+    const r = play(l, ratios, 16, 0, 1000);
+    const off = r.indexOf(false);
+    expect(off).toBeGreaterThanOrEqual(0);
+    expect(r.slice(off).some(Boolean)).toBe(false);
+  });
+
+  it('re-pinch right after a release engages again (below the re-arm level)', () => {
+    play(l, [0.5, 0.1, 0.1, 0.1, 0.18, 0.19]);
+    expect(l.engaged).toBe(false);
+    expect(l.engageAt).toBeCloseTo(0.14, 9); // released at 0.17 → re-arm 0.03 below
+    expect(play(l, [0.15, 0.12], 33, 0, 300)).toEqual([false, true]);
+    expect(l.down).toBe(true);
+  });
+
+  it('tap: a short pinch reports its closed duration up to the first open frame', () => {
+    play(l, [0.6, 0.1, 0.1, 0.1, 0.8, 0.8], 33);
+    expect(l.up).toBe(true);
+    expect(l.duration).toBe(99);
+  });
+
+  it('fast drag with blur-like noise keeps the grab; isolated spikes never release', () => {
+    const n = noise(4);
+    const ratios = [0.5, 0.1, ...Array.from({ length: 60 }, (_, i) => 0.1 + Math.abs(n()) * 0.1 + (i % 9 === 4 ? 0.12 : 0))];
+    expect(play(l, ratios, 33, 2000).slice(1).every(Boolean)).toBe(true);
+  });
+
+  it('fast motion raises the threshold by up to 0.08 but never above exit', () => {
+    play(l, [0.5, 0.1, 0.1]);
+    expect(play(l, [0.24, 0.24, 0.24], 33, 2000, 100).every(Boolean)).toBe(true);
+    expect(l.releaseAt).toBeCloseTo(0.25, 9);
+    expect(play(l, [0.26, 0.26], 33, 2000, 300)).toEqual([true, false]);
+    const k = new PinchLatch();
+    const loose = { ...P, release: 0.3 };
+    k.update(0.1, true, loose, 0, 0, 0);
+    k.update(0.1, true, loose, 33, 0, 0, 5000);
+    expect(k.releaseAt).toBe(loose.exit);
+    k.update(0.33, true, loose, 66, 0, 0, 5000);
+    k.update(0.33, true, loose, 99, 0, 0, 5000);
+    expect(k.engaged).toBe(false); // a visibly open hand releases at any speed
   });
 
   it('a gate failure counts as open (fist while pinching releases)', () => {
     l.update(0.1, true, P, 0, 0, 0);
     l.update(0.1, false, P, 16, 0, 0);
     expect(l.pending).toBe(true);
-    l.update(0.1, false, P, 76, 0, 0);
+    l.update(0.1, false, P, 32, 0, 0);
     expect(l.up).toBe(true);
   });
 
   it('re-closing during pending cancels the release and resumes tracking', () => {
     l.update(0.1, true, P, 0, 0, 0);
-    l.update(0.6, true, P, 16, 0, 0);
-    l.update(0.2, true, P, 32, 5, 5);
+    l.update(0.1, true, P, 16, 0, 0);
+    l.update(0.6, true, P, 32, 0, 0);
+    expect(l.pending).toBe(true);
+    l.update(0.1, true, P, 48, 5, 5);
     expect(l.pending).toBe(false);
-    l.update(0.6, true, P, 48, 5, 5);
-    l.update(0.6, true, P, 100, 5, 5); // 52 ms since the new first-open frame
     expect(l.engaged).toBe(true);
-    l.update(0.6, true, P, 108, 5, 5);
+    l.update(0.6, true, P, 64, 5, 5);
+    l.update(0.6, true, P, 80, 5, 5);
     expect(l.up).toBe(true);
-    expect(l.duration).toBe(48);
+    expect(l.duration).toBe(64);
   });
 
-  it('freezes hold position while pending and tracks travel while closed', () => {
+  it('freezes the hold position while pending and tracks travel while closed', () => {
     l.update(0.1, true, P, 0, 100, 100);
     l.update(0.1, true, P, 16, 130, 140); // 50 px from start
     l.update(0.1, true, P, 32, 110, 100); // back to 10 px
@@ -257,14 +341,24 @@ describe('HandPipeline', () => {
     expect(tr.index.pending).toBe(true);
     expect(tr.index.holdX).toBeCloseTo(410, 3);
     frame(48, { handedness: 'Left', pose: 'open', x: 480, y: 300 });
-    frame(64, { handedness: 'Left', pose: 'open', x: 480, y: 300 });
-    frame(80, { handedness: 'Left', pose: 'open', x: 480, y: 300 });
-    expect(tr.index.engaged).toBe(true);
-    frame(96, { handedness: 'Left', pose: 'open', x: 480, y: 300 });
     expect(tr.index.up).toBe(true);
     expect(tr.index.duration).toBe(32);
     expect(tr.index.travel).toBeCloseTo(10, 3);
     expect(tr.pose).toBe('open');
+  });
+
+  it('synthetic poses sit clearly inside engage (pinches) or outside release / the reach gate (others)', () => {
+    for (const pose of ['pinch', 'middlePinch', 'open', 'point', 'victory', 'rock', 'thumbsUp'] as const) {
+      pipe.clear();
+      frame(0, { handedness: 'Right', pose, x: 500, y: 400 });
+      const m = active()[0]!.metrics;
+      if (pose === 'pinch') expect(m.indexPinch).toBeLessThan(P.enter / 2);
+      else if (pose === 'middlePinch') expect(m.middlePinch).toBeLessThan(P.enter / 2);
+      else {
+        expect(m.indexPinch > P.exit * 2 || m.reach[0]! <= PINCH_MIN_REACH).toBe(true);
+        expect(m.middlePinch > P.exit * 2 || m.reach[1]! <= PINCH_MIN_REACH).toBe(true);
+      }
+    }
   });
 
   it('middle pinch engages only the middle latch; fists engage neither', () => {

@@ -1,5 +1,61 @@
 # E2E results
 
+## Closing run (round 5) — tree hash `464b7490d19f` (snapshot 2026-12-10T16:29Z; method in `BUGS.md`)
+
+Apple M4 Pro, macOS, Playwright 1.65.2, `env -u CI`, frozen snapshot on `:4174`. Every project was run in full, once, after the last test edit (no partial re-runs).
+
+| Project | Tests | Pass | Fail | Skip |
+| --- | ---: | ---: | ---: | ---: |
+| `chromium-synthetic` | 411 | 411 | 0 | 0 |
+| `firefox-synthetic` | 405 | 402 | 0 | 3 (touch tap; pixel test and CPU-throttle test are chromium-only) |
+| `webkit-synthetic` | 405 | 403 | 0 | 2 (pixel and CPU-throttle tests, chromium-only) |
+| `chromium-camera` | 36 | 36 | 0 | 0 |
+| `chromium-camera-moving` / `-empty` / `chromium-no-camera` | 3 | 3 | 0 | 0 |
+| `screenshots` + `screenshots-camera` | 18 | 18 | 0 | 0 |
+
+Flake run: `m3-contract` + `m4-pinch` + `m4-snap` + `m4-tutorial`, chromium, `--repeat-each=3` → 516/516 pass, 0 flaky.
+Open bugs: none. Fixed this round and verified: bug 13 (Escape right after a dialog opens; consent flake).
+New tests: consent Escape ×20 under 6× CPU throttling (focus returns to `btn-camera`), Escape inside a settings dropdown closes only the dropdown, `m4-snap` pixel test (guide colour `#ff4fc3` ≈ 10 px past the aligned items, chromium). The wait-for-focus workaround in the generic focus-return test was removed.
+Tracker numbers were not re-measured this round (see the previous section).
+
+## Round 4 run — snapping, pinch v2, tutorial — tree hash `6a0079da273d` (snapshot 2026-12-10T16:2xZ; method in `BUGS.md`)
+
+Apple M4 Pro, macOS, Playwright 1.65.2, `env -u CI` (real GPU), frozen snapshot on `:4174`. The first snapshot of this round (`f7f314a1e588`) was replaced by `6a0079da273d` after the app agent's doc clarifications (§11.6) landed; every number below is on `6a0079da273d`.
+
+| Project | Tests | Pass | Fail | Skip |
+| --- | ---: | ---: | ---: | ---: |
+| `chromium-synthetic` | 408 | 408 | 0 | 0 |
+| `firefox-synthetic` | 402 | 401 | 0 | 1 (touch tap unsupported) |
+| `webkit-synthetic` | 402 | 402 | 0 | 0 |
+| `chromium-camera` | 36 | 36 | 0 | 0 |
+| `chromium-camera-moving` / `-empty` / `chromium-no-camera` | 3 | 3 | 0 | 0 |
+| `screenshots` + `screenshots-camera` | 18 | 18 | 0 | 0 |
+
+How these were obtained (honest accounting): chromium, firefox and webkit were each run in full once and then had their failures fixed (all test-side, below). After the fixes I re-ran the full chromium project (407/408; the one failure fixed and re-run alone), and re-ran only `m4-snap.spec.ts` on firefox and webkit (68/68 each) — firefox/webkit were not re-run in full after those two test fixes. Camera projects and screenshots were run once, in full, after all fixes. No app bugs were found (BUGS.md has no new entries).
+
+Flake run: `m4-pinch` + `m4-snap` + `m4-tutorial`, chromium, `--repeat-each=2` → 258/258 pass, 0 flaky. One earlier flake in the full chromium run: `m3-contract › focus return … camera consent: Escape returns focus to the opener` failed once under 7-worker load and passed in every later run (the test already notes the race; not an app finding).
+
+New specs: `m4-pinch` (45 tests), `m4-snap` (68 incl. loops), `m4-tutorial` (16), plus the camera-on toast "Tutorial" button test in `camera.spec.ts` and 5 screenshots (17–21).
+
+Snapping policy: the app default is ON (covered by `m4-snap › fresh boot with NO fixture intervention`, which bypasses the fixture and drags). `app.open()` forces snapping OFF (`setTuning({ snap: { enabled: false } })`) for every spec except those below, which pass `snap: true` / `'default'`, set it ON themselves, or are about it:
+- Snapping ON: `m4-snap.spec.ts` (all), `m2-fuzz.spec.ts` (`open({ snap: true })`), the seeded gesture fuzz in `gestures.spec.ts` (`setTuning({ snap: { enabled: true } })`), `m4-pinch` / `m4-tutorial` (no geometry; fixture default OFF is irrelevant).
+- Snapping forced OFF (fixture default): `boot`, `ingest`, `gestures` (except its fuzz), `mouse`, `m2-boards`, `m2-camera`, `m2-edit`, `m2-poses`, `m2-resilience`, `m2-ui`, `m3-camera`, `m3-contract`, `a11y`, `perf`, `camera` and the screenshots (the two snap screenshots enable it explicitly).
+
+### Re-measured tracker numbers (`chromium-camera`, real GPU, fake 30 fps camera, 8 runs each, 1 worker, mean)
+
+| | smoothing OFF (default) | smoothing ON |
+| --- | --- | --- |
+| tracking fps | 30.0 | 30.0 |
+| inference | 10.1 ms | 9.9 ms |
+| capture → applied | 10.2 ms | 10.0 ms |
+| capture → drawn | 18.5 ms | 16.0 ms |
+
+Compared with the previous round (28.8 fps, 20.1 ms inference, 13.9 applied, 26.3 drawn) everything is lower: inference time halved. Not attributed to a cause (machine load differs between runs); the OFF/ON difference is again within noise, so capture→drawn still cannot confirm the contract's "+1 display frame" for smoothing.
+
+### Test-side fixes this round (no app change)
+- `m4-pinch`: wrong frame arithmetic in two expected arrays; the `releaseAt` meter assertions now read the value after a settled closed frame (on the engage and the 2nd closed frame `releaseAt` is still the threshold used when that frame was evaluated — contact was 0.22 then — which matches the literal "T_eff of step 2" but is worth stating in §11.2); middle-finger traces place the thumb straight above the middle tip (a sideways offset runs over the index tip and engages the index latch — test geometry); the jitter test needs three open frames after an engaged sequence (the 2nd open frame confirms the release and sets re-arm; the 3rd resets it); HUD text `R 0.05 · pinched` per §11.6.
+- `m4-snap`: hysteresis tests use integer pointer coordinates (Firefox/WebKit round fractional mouse coordinates); "no guide" probe moved beyond the 9 px hold; rotated-item scene moved down so the rotate handle is clear of the top chrome; guide `from/to` and spacing `pos` asserted to the exact §11.6 wording.
+
 ## Closing run — tree hash `df0ab2d27070` (snapshot 2026-12-10T09:04:59Z; hash method in `BUGS.md`)
 
 Apple M4 Pro, macOS, Playwright 1.65.2, `env -u CI` (real GPU). Frozen snapshot served on `:4174`.

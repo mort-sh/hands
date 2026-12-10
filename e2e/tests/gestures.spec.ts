@@ -251,8 +251,8 @@ test.describe('gestures (synthetic input)', () => {
       h.set('Right', { pose: 'open', x: ids.pos.a.x + 160 }) // keeps moving while the release is pending
       const trace = await h.playRecorded(h.hold(150))
       const t0 = trace[0]!.t
-      const releaseIdx = trace.findIndex((s) => s.t - t0 >= 60)
-      expect(releaseIdx).toBeGreaterThan(0)
+      const releaseIdx = trace.findIndex((s) => s.t - t0 >= 15) // pinch.releaseMs = 15 (TEST_API §11.1): the second open frame at 60 fps
+      expect(releaseIdx).toBe(1)
       trace.forEach((s, k) => {
         if (k < releaseIdx) { expect(s.pinching[0], `frame ${k} still pinching`).toBe(true); expect(s.mode, `frame ${k}`).toBe('move') }
         else { expect(s.pinching[0], `frame ${k} released`).toBe(false); expect(s.mode, `frame ${k}`).toBe('hover') }
@@ -463,16 +463,18 @@ test.describe('gestures (synthetic input)', () => {
       await expectNoHistory(app, 'open-hand jitter')
     })
 
-    test('pinch hysteresis: ratios between enter (0.32) and exit (0.45) hold the previous state', async ({ app }) => {
-      const mid = [0.36, 0.42, 0.37, 0.41, 0.39, 0.36, 0.43]
-      let r = await app.hands.rawPinchRatioSequence([1.0, 1.0, 0.9, ...mid, ...mid])
-      expect(r.slice(0, 3)).toEqual([false, false, false])
-      expect(r.slice(3).some(Boolean), 'dead band must not engage from open').toBe(false)
-      r = await app.hands.rawPinchRatioSequence([0.1, 0.1, 0.1, ...mid, ...mid, ...mid])
-      expect(r.slice(0, 3).some(Boolean)).toBe(true)
-      expect(r.slice(3).every(Boolean), 'dead band must not release once engaged').toBe(true)
-      r = await app.hands.rawPinchRatioSequence([0.1, 0.1, 0.9, 0.9, 0.9, 0.9, 0.9])
-      expect(r.at(-1)).toBe(false)
+    test('pinch hysteresis (TEST_API §11.1): between enter (0.22) and the adaptive release threshold the previous state holds', async ({ app }) => {
+      // from open: nothing at or above enter engages
+      const dead = [0.25, 0.3, 0.26, 0.29, 0.27, 0.3, 0.25]
+      let r = await app.hands.rawPinchRatioSequence([1.0, 1.0, 0.9, ...dead, ...dead])
+      expect(r.some(Boolean), 'ratios ≥ enter must not engage from open').toBe(false)
+      // engaged at 0.10 (contact 0.10, release threshold 0.17): ratios up to 0.16 hold
+      const held = [0.12, 0.16, 0.13, 0.15, 0.11, 0.16, 0.14]
+      r = await app.newDriver().rawPinchRatioSequence([0.1, 0.1, 0.1, ...held, ...held, ...held])
+      expect(r.slice(2).every(Boolean), 'ratios below contact + release must not release once engaged').toBe(true)
+      // two consecutive frames above the threshold release (second one confirms)
+      r = await app.newDriver().rawPinchRatioSequence([0.1, 0.1, 0.9, 0.9, 0.9])
+      expect(r).toEqual([true, true, true, false, false]) // the first 0.9 frame only starts the pending release
     })
 
     test('low-score synthetic hands are ignored', async ({ app }) => {
@@ -633,7 +635,7 @@ test.describe('gestures (synthetic input)', () => {
     for (const seed of [11, 2024, 90210]) {
       test(`seeded gesture fuzz (seed ${seed}) keeps every invariant`, async ({ app, page }) => {
         test.setTimeout(180_000)
-        await page.evaluate(() => window.__hands.setTuning({ smoothing: { enabled: true } }))
+        await page.evaluate(() => window.__hands.setTuning({ smoothing: { enabled: true }, snap: { enabled: true } })) // invariants must hold with snapping ON
         const v = app.viewport()
         const violations: string[] = []
         const log = await app.hands.fuzz({

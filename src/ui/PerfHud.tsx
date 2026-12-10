@@ -8,6 +8,7 @@ const ROWS = [
   ['latency', 'Camera → applied'],
   ['drawn', 'Camera → on screen'],
   ['smoothing', 'Frame smoothing'],
+  ['pinch', 'Pinch ratio'],
   ['render', 'Board redraws'],
   ['draw', 'Draw cost'],
   ['pipeline', 'Pipeline'],
@@ -56,6 +57,12 @@ export default function PerfHud({ onClose }: { onClose: () => void }) {
       set('smoothing', !camOn ? 'N/A' : sm.active ? 'On · +1 frame max' : `Off · ${SMOOTHING_SHORT[sm.reason] ?? sm.reason}`);
       const smCell = cells.current.smoothing;
       if (smCell && smCell.title !== sm.reason) smCell.title = sm.reason;
+      let pinch = '';
+      for (const tr of app.hands.pipeline.tracks) {
+        if (!tr.active) continue;
+        pinch += `${pinch ? '  ' : ''}${tr.handedness[0]} ${tr.metrics.indexPinch.toFixed(2)} · ${tr.index.engaged ? 'pinched' : 'open'}`;
+      }
+      set('pinch', pinch || 'N/A');
       set(
         'memory',
         `${(mem.bytes / 1048576).toFixed(0)} of ${(mem.budget / 1048576).toFixed(0)} MB${mem.evictions ? ` · ${mem.evictions} freed` : ''}`,

@@ -3,7 +3,7 @@ import { anchorPoint, classifyShape, createMetrics, type Handedness, measureHand
 import { cameraNormToScreen, generateLandmarks, type MappingContext, type SyntheticPose } from './synthetic';
 import { cloneTuning, DEFAULT_TUNING } from './tuning';
 
-const POSES: readonly SyntheticPose[] = ['open', 'pinch', 'middlePinch', 'fist', 'point', 'victory', 'thumbsUp'];
+const POSES: readonly SyntheticPose[] = ['open', 'pinch', 'middlePinch', 'fist', 'point', 'victory', 'thumbsUp', 'rock'];
 const HANDS: readonly Handedness[] = ['Left', 'Right'];
 const ROTATIONS = [-0.4, 0, 0.4];
 const SIZES = [0.1, 0.16, 0.25];
@@ -36,10 +36,11 @@ describe('synthetic generator ↔ classifier round-trip', () => {
                 const lm = generateLandmarks({ handedness, pose, x: 400, y: 300, size, rotation }, c);
                 const m = measureHand(lm, aspect, createMetrics());
                 if (pose === 'pinch') {
-                  expect(m.indexPinch).toBeLessThan(enter);
+                  // Clearly inside the engage zone (true contact), not merely below the threshold.
+                  expect(m.indexPinch).toBeLessThan(enter / 2);
                   expect(m.reach[0]).toBeGreaterThan(PINCH_MIN_REACH);
                 } else if (pose === 'middlePinch') {
-                  expect(m.middlePinch).toBeLessThan(enter);
+                  expect(m.middlePinch).toBeLessThan(enter / 2);
                   expect(m.reach[1]).toBeGreaterThan(PINCH_MIN_REACH);
                   // Clearly not an index pinch (above the release threshold, not merely the engage one).
                   expect(m.indexPinch).toBeGreaterThan(exit);

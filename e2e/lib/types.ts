@@ -75,6 +75,10 @@ export type TrackerErrorCode =
   | 'permission-denied' | 'no-camera' | 'camera-in-use' | 'camera-disconnected'
   | 'model-load-failed' | 'insecure-context' | 'unsupported' | 'unknown'
 
+export interface PinchMeterFinger { ratio: number; engageAt: number; releaseAt: number; contact: number | null; engaged: boolean }
+
+export interface SnapGuide { kind: 'align' | 'spacing'; axis: 'x' | 'y'; pos: number; from: number; to: number }
+
 export interface HandState {
   id: number
   handedness: Handedness
@@ -82,6 +86,7 @@ export interface HandState {
   poseHold?: { pose: Pose; progress: number } | null
   pinching: boolean
   middlePinching: boolean
+  pinchMeter: { index: PinchMeterFinger; middle: PinchMeterFinger }
   cursor: { x: number; y: number }
   rawCursor: { x: number; y: number }
   hoverItemId: string | null
@@ -113,12 +118,15 @@ export interface AppState {
   history: { canUndo: boolean; canRedo: boolean; undoLabel: string | null; redoLabel: string | null }
   paused: boolean
   boardId: string
+  /** guides currently shown (TEST_API §11.3); [] when none */
+  snap: SnapGuide[]
 }
 
 export interface Tuning {
   smoothing: { enabled: boolean; minCutoff: number; beta: number; dCutoff: number }
   predictionMs: number
-  pinch: { enter: number; exit: number; releaseMs: number }
+  /** pinch v2 (TEST_API §11.1) */
+  pinch: { enter: number; release: number; exit: number; releaseMs: number }
   tap: { maxMs: number; maxMovePx: number }
   lostGraceMs: number
   minConfidence: number
@@ -132,6 +140,8 @@ export interface Tuning {
   grabHoldMs: number
   poseMaxMovePx: number
   dominantHand: 'either' | 'Left' | 'Right'
+  /** TEST_API §11.3 */
+  snap: { enabled: boolean; thresholdPx: number; handThresholdPx: number; spacing: boolean }
 }
 export type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K] }
 

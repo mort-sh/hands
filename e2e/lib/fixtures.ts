@@ -39,6 +39,12 @@ export interface OpenOptions {
   viewport?: { width: number; height: number }
   /** wait for window.__hands + whenReady (default true) */
   ready?: boolean
+  /**
+   * Snapping (TEST_API §11.3) is ON by default in the app. `false` (the default here) turns it off via setTuning right after the
+   * app is ready, so geometry tests whose subject is not snapping measure raw positions (the contract: with snapping off,
+   * behaviour is identical to before). `true` turns it on explicitly; 'default' leaves the app's own default untouched.
+   */
+  snap?: boolean | 'default'
 }
 
 export interface App {
@@ -131,6 +137,7 @@ export const test = base.extend<HandsOptions & { app: App }>({
         await page.goto(`${baseURL ?? ''}/?${o.query ?? appQuery}`)
         if (o.ready ?? true) {
           await whenReady()
+          if (o.snap !== 'default') await page.evaluate((on) => window.__hands.setTuning({ snap: { enabled: on } }), o.snap === true)
           if (o.clear ?? true) {
             await page.evaluate(() => { window.__hands.clearBoard(); window.__hands.setCamera({ x: 0, y: 0, zoom: 1 }) })
             await app.settle()

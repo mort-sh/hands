@@ -58,12 +58,42 @@ test.describe('focus return and hotkeys around overlays', () => {
     test(`${o.name}: Escape returns focus to the opener`, async ({ page }) => {
       await o.open(page)
       await expect(page.getByTestId(o.el)).toBeVisible()
-      if (o.el === TID.consent) await expect(page.getByTestId(TID.consentAccept)).toBeFocused() // dialog is ready (Escape before focus moves in is racy under load)
       await page.keyboard.press('Escape')
       await expect(page.getByTestId(o.el)).toBeHidden()
       await expect.poll(() => activeTid(page), { timeout: 2000 }).toBe(o.returns)
     })
   }
+
+  test('Escape pressed right after the camera consent dialog appears always closes it and returns focus to btn-camera (20×, CPU throttled 6×)', async ({ page, browserName }) => {
+    test.skip(browserName !== 'chromium', 'CPU throttling needs CDP')
+    test.setTimeout(120_000)
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate: 6 })
+    try {
+      for (let i = 0; i < 20; i++) {
+        await page.getByTestId(TID.camera).focus()
+        await page.keyboard.press('Enter')
+        await expect(page.getByTestId(TID.consent), `iteration ${i}: opens`).toBeVisible()
+        await page.keyboard.press('Escape') // no wait for focus to move in: this is the race
+        await expect(page.getByTestId(TID.consent), `iteration ${i}: closes`).toBeHidden()
+        await expect.poll(() => activeTid(page), { timeout: 3000, message: `iteration ${i}: focus` }).toBe(TID.camera)
+      }
+    } finally {
+      await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 })
+    }
+  })
+
+  test('Escape inside an open settings dropdown closes only the dropdown, a second Escape closes the dialog', async ({ page }) => {
+    await page.keyboard.press('ControlOrMeta+,')
+    await page.getByTestId('settings-tab-tracking').click()
+    await page.getByTestId('setting-dominant-hand').click()
+    await expect(page.getByRole('listbox')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('listbox')).toBeHidden()
+    await expect(page.getByTestId('settings-dialog')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('settings-dialog')).toBeHidden()
+  })
 
   test('hotkey-opened overlays (palette, settings, help) return focus to <body>', async ({ page }) => {
     for (const [key, el] of [['ControlOrMeta+k', 'command-palette'], ['ControlOrMeta+,', 'settings-dialog'], ['?', TID.helpSheet]] as const) {
@@ -245,11 +275,12 @@ test.describe('scrollable dialog bodies', () => {
   test('help sheet: named region, tab stop only while it overflows', async ({ app, page }) => {
     await app.open({ viewport: { width: 1024, height: 640 } })
     await page.keyboard.press('?')
+    await page.getByTestId('help-tab-reference').click() // opens on the Tutorial tab (TEST_API §11.4)
     const r = page.getByTestId(TID.helpSheet).locator('[role=region].scroll-fade')
     await expect(r).toHaveAttribute('tabindex', '0'); await expect(r).toHaveAccessibleName('Shortcuts and gestures')
     await r.focus(); await page.keyboard.press('PageDown')
     await expect.poll(() => r.evaluate((e) => e.scrollTop)).toBeGreaterThan(0)
-    await page.keyboard.press('Escape'); await page.setViewportSize({ width: 1920, height: 1080 }); await page.keyboard.press('?')
+    await page.keyboard.press('Escape'); await page.setViewportSize({ width: 1920, height: 1080 }); await page.keyboard.press('?'); await page.getByTestId('help-tab-reference').click()
     await expect(page.getByTestId(TID.helpSheet).locator('[role=region].scroll-fade')).not.toHaveAttribute('tabindex', '0')
   })
 })
@@ -285,6 +316,7 @@ test.describe('toasts, names and wording', () => {
 
   test('help sheet: first gesture is "Move the cursor"; shortcuts render as keycaps', async ({ page }) => {
     await page.keyboard.press('?')
+    await page.getByTestId('help-tab-reference').click() // opens on the Tutorial tab (TEST_API §11.4)
     const sheet = page.getByTestId(TID.helpSheet)
     await expect(sheet).toContainText('Move the cursor')
     expect(await sheet.locator('kbd').count()).toBeGreaterThan(10)
@@ -332,29 +364,44 @@ test.describe('damaged storage pointers (TEST_API §9)', () => {
   })
 })
 
-test.describe('fast-motion pinch release (TEST_API §5.3)', () => {
+test.describe('fast-motion pinch release (TEST_API §11.1 step 2)', () => {
   const still = (r: number, n: number) => Array.from({ length: n }, () => ({ ratio: r, dx: 0 }))
-  const fast = (r: number, n: number) => Array.from({ length: n }, () => ({ ratio: r, dx: 0.045 })) // ≈ 2160 px/s ≥ 1500
+  const fast = (r: number, n: number) => Array.from({ length: n }, () => ({ ratio: r, dx: 0.045 })) // ≈ 2160 px/s ≥ 1600
+  const mid = (r: number, n: number) => Array.from({ length: n }, () => ({ ratio: r, dx: 0.0208 })) // ≈ 1000 px/s → k = 0.5
   test.beforeEach(async ({ app }) => { await app.open() })
 
-  test('a ratio between exit (0.45) and exit+0.15 does not release while moving ≥ 1500 px/s, but does when still', async ({ app }) => {
-    const h = app.hands
-    const r = await h.rawPinchMotion([...still(0.1, 3), ...fast(0.52, 8)])
+  // contact 0.10 ⇒ T = 0.17; T_eff = min(0.32, T + 0.08·k), k = clamp((speed − 400) / 1200, 0, 1)
+  test('at ≥ 1600 px/s a ratio of 0.24 holds (T_eff 0.25) and 0.26 releases', async ({ app }) => {
+    const r = await app.hands.rawPinchMotion([...still(0.1, 3), ...fast(0.24, 8)])
     expect(r.slice(0, 3).some(Boolean)).toBe(true)
-    expect(r.slice(3).every(Boolean), 'fast motion keeps the pinch at ratio 0.52').toBe(true)
-    const r2 = await app.newDriver().rawPinchMotion([...still(0.1, 3), ...fast(0.52, 4), ...still(0.52, 8)])
-    expect(r2.at(-1), 'stationary: 0.52 > exit releases').toBe(false)
+    expect(r.slice(3).every(Boolean), 'fast motion holds a pinch at ratio 0.24').toBe(true)
+    const r2 = await app.newDriver().rawPinchMotion([...still(0.1, 3), ...fast(0.26, 4)])
+    expect(r2.at(-1), '0.26 > T_eff releases even at full speed').toBe(false)
   })
 
-  test('an opened hand releases at any speed', async ({ app }) => {
-    const r = await app.hands.rawPinchMotion([...still(0.1, 3), ...fast(1.0, 6)])
+  test('the same 0.24 releases when the hand stands still (T = 0.17)', async ({ app }) => {
+    const r = await app.hands.rawPinchMotion([...still(0.1, 3), ...fast(0.24, 4), ...still(0.24, 8)])
     expect(r.at(-1)).toBe(false)
   })
 
-  test('below 300 px/s the thresholds are exactly enter/exit', async ({ app }) => {
+  test('at ≈ 1000 px/s the allowance is half: 0.20 holds (T_eff 0.21), 0.23 releases', async ({ app }) => {
+    const r = await app.hands.rawPinchMotion([...still(0.1, 3), ...mid(0.2, 8)])
+    expect(r.slice(3).every(Boolean)).toBe(true)
+    const r2 = await app.newDriver().rawPinchMotion([...still(0.1, 3), ...mid(0.23, 4)])
+    expect(r2.at(-1)).toBe(false)
+  })
+
+  test('a visibly open hand (ratio > exit 0.32) releases at any speed', async ({ app }) => {
+    const r = await app.hands.rawPinchMotion([...still(0.1, 3), ...fast(0.34, 6)])
+    expect(r.at(-1)).toBe(false)
+    const r2 = await app.newDriver().rawPinchMotion([...still(0.1, 3), ...fast(1.0, 6)])
+    expect(r2.at(-1)).toBe(false)
+  })
+
+  test('below 400 px/s the threshold is exactly contact + release', async ({ app }) => {
     const slow = (r: number, n: number) => Array.from({ length: n }, () => ({ ratio: r, dx: 0.004 })) // ≈ 190 px/s
-    const r = await app.hands.rawPinchMotion([...still(0.1, 3), ...slow(0.47, 8)])
-    expect(r.at(-1), '0.47 > exit at low speed releases').toBe(false)
+    const r = await app.hands.rawPinchMotion([...still(0.1, 3), ...slow(0.2, 8)])
+    expect(r.at(-1), '0.20 > 0.17 at low speed releases').toBe(false)
   })
 })
 void screenCentre

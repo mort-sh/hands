@@ -183,7 +183,8 @@ interface Tuning {
   smoothing: { enabled: boolean /* true */; minCutoff: number /* 1.2 Hz */; beta: number /* 0.02 */; dCutoff: number /* 1 Hz */ };
   predictionMs: number;          // 0 — short-horizon velocity prediction applied to the cursor
   upsample: boolean;             // false — opt-in: spread camera samples over display frames (camera input only, §10.7)
-  pinch: { enter: number /* 0.32 */; exit: number /* 0.45 */; releaseMs: number /* 60 */ }; // thumb-tip↔finger-tip distance / palm length
+  pinch: { enter: number /* 0.22 */; exit: number /* 0.32 */; release: number /* 0.07 */; releaseMs: number /* 15 */ }; // **changed** in §11.1 (pinch v2)
+  snap: { enabled: boolean /* true */; thresholdPx: number /* 6 */; handThresholdPx: number /* 10 */; spacing: boolean /* true */ }; // §11.3
   tap: { maxMs: number /* 300 */; maxMovePx: number /* 16 */ };
   lostGraceMs: number;           // 150 — a hand missing longer than this is dropped and its gesture ends (committed)
   minConfidence: number;         // 0.5
@@ -202,7 +203,7 @@ interface Tuning {
    - for exact deterministic geometry call `setTuning({ smoothing: { enabled: false } })`.
    The synthetic generator and classifier round-trip: for every pose in `SyntheticHand['pose']`, `getState().hands[i].pose` equals the pushed pose (unit-tested in `src/tracking/classify.test.ts`).
 2. **Timing** comes only from frame `t`. Nothing advances between pushes (no wall-clock timers in the gesture path). Render-rate upsampling (`tuning.upsample`, §10.7) applies to camera input only; synthetic and raw frames are applied exactly as pushed.
-3. **Pinch engage** is immediate on the first frame whose ratio < `pinch.enter`. **Release** is confirmed when the hand has been non-pinching for ≥ `pinch.releaseMs` of frame time (i.e. needs ≥2 open frames spanning 60 ms). While a release is pending the drag is frozen; the gesture commits at the last pinched position. *(Changed after the M2 E2E run.)* "Non-pinching" means ratio > `pinch.exit + 0.15 × k`, where `k` ramps linearly from 0 at a raw-cursor speed of 300 px/s to 1 at ≥ 1500 px/s (speed = raw-cursor distance between consecutive frames of that hand ÷ their frame-time gap). Motion blur inflates the measured gap during fast drags; an opened hand (ratio ≈ 0.8–1.2) still releases at any speed. Below 300 px/s the thresholds are exactly `enter`/`exit`.
+3. **Pinch engage / release** — *superseded by §11.1 (pinch v2): new thresholds, adaptive release, 15 ms debounce, fast-motion allowance capped at `exit`.* The rest of this item still holds: engage is immediate; while a release is pending the drag is frozen and the gesture commits at the last pinched position.
 4. **Tap** = pinch engaged then released with duration ≤ `tap.maxMs` and cursor travel ≤ `tap.maxMovePx`. Duration is measured from the engage frame to the first non-pinching frame. Tap on an item selects only it; tap on empty canvas clears the selection. A tap restores any micro-movement it caused and records no history.
 5. **One-hand pinch drag**: started on an unlocked item → `move` (item becomes selected; if it was already part of a multi-selection the whole selection moves). Started on empty canvas or a locked item → `pan`. Motion applies from the engage frame onward (no dead-zone). Each completed `move` is exactly one undo step. Camera moves (pan/zoom) are never in the undo history.
 6. **Pan release inertia**: after a `pan` ends, the camera may keep gliding for ≤ ~350 ms if the release velocity was high. Tests that check exact camera positions should release after holding still (≥ 100 ms at the same cursor), or call `setCamera`.
@@ -425,3 +426,149 @@ triggerRenderError(message?: string): void;   // e2e/dev only: the chrome throws
 - **Scrollable dialog bodies** (help sheet, settings tab body) are `role="region"` with an accessible name ("Shortcuts and gestures"; the settings tab title, e.g. "Tracking settings"). While their content overflows they have `tabindex="0"` (Tab reaches them; arrows / PageUp / PageDown / Home / End scroll them; a keyboard focus ring replaces the edge fade while focused); when everything fits they are not a tab stop. Class `scroll-fade`, `data-more-above` / `data-more-below` = `"true"|"false"`.
 - **Outside-click close** of a dialog (help sheet, settings, palette, consent…) returns focus to its opener exactly like Esc / the close button: a press outside an open dialog never replaces the remembered opener.
 - **Shortcut hints** in menus (board menu, context menu, add/zoom/arrange menus), tooltips, the palette's rows and the help sheet render as keycaps (`<kbd>`), one per key; single punctuation keys (`,`, `[`, `]`) use a monospace glyph and the backtick is drawn as a stroke (its text stays in the DOM for assistive tech).
+
+---
+
+## 11. Additions: snapping, pinch v2, tutorial
+
+Everything in §1–§10 still holds except where this section says **changed**. Defaults below are `DEFAULT_TUNING` (`src/tracking/tuning.ts`).
+
+### 11.1 Pinch v2 (**changed**: replaces the thresholds of §4 Tuning, §5.3 and the fast-motion rule of §5.3)
+
+**Ratio** (unchanged definition): `ratio = |L[4] − L[tip]| / |L[0] − L[9]|` with `tip = 8` (thumb + index) or `12` (thumb + middle), distances aspect-corrected as in §5 "Cursor mapping" (`dx·aspect, dy, dz·aspect`). The reach gate is unchanged (finger tip ↔ own MCP > 0.3 palm, so fists never pinch); a failing gate counts as an open frame. The middle latch is fed `+∞` while the index latch is engaged (index wins). Both latches use the same parameters.
+
+**Tuning** (**changed** defaults; `release` is new):
+
+```ts
+pinch: {
+  enter: number;     // 0.22 — engage when ratio < engage threshold (see re-arm below)
+  release: number;   // 0.07 — release this far above the pinch's own contact level (the "release tightness")
+  exit: number;      // 0.32 — absolute ceiling: the release threshold is never above this, at any speed
+  releaseMs: number; // 15   — debounce: an open frame confirms the release once ≥ releaseMs after the first open frame
+}
+```
+
+`setTuning` clamps: `enter` 0.05–0.6, `release` 0.02–0.3, `releaseMs` 0–200, and `exit ≥ enter + 0.02`.
+
+**Algorithm** (per latch, per frame of that hand, frame time `t` ms, `r` = ratio, `r₋₁` = that latch's ratio on the previous frame of the hand, `+∞` after a reset):
+
+1. *Not engaged.* First, if the gate fails or `r > enter`, `rearm = +∞`. Engage threshold `E = min(enter, rearm)`. If the gate passes and `r < E` → engaged on this frame (`down`), `contact = min(enter, max(r, r₋₁))`.
+2. *Engaged — threshold.* `T = min(exit, contact + release)`; fast-motion allowance `T_eff = min(exit, T + 0.08·k)`, `k = clamp((speed − 400) / (1600 − 400), 0, 1)`, `speed` = raw-cursor distance between this and the previous frame of the hand ÷ their frame-time gap (px/s). Below 400 px/s, `T_eff = T`. `T_eff` never exceeds `exit`, so a visibly open hand (ratio > `exit`) is never held at any speed. `contact` is the value before this frame's update.
+3. *Engaged — closed frame* (`gate ok && r ≤ T_eff`): `contact = min(contact, max(r, r₋₁))` (the lowest two-frame maximum seen during this pinch: a single jittery dip never lowers it), a pending release is cancelled, the hold position (`holdX/holdY`, last closed cursor) is updated.
+4. *Engaged — open frame* (`!gate || r > T_eff`): the first open frame starts a pending release (`firstOpenT = t`; drag frozen at the last closed cursor, as before). The release is **confirmed** (`up`, engaged → false) on the first open frame with `t − firstOpenT ≥ releaseMs` — with the default 15 ms that is the **second consecutive open frame** at ≤ 66 fps — or **immediately on the first open frame** when the ratio was already rising through the band and the hand is not moving fast: `gate ok && k = 0 && r₋₁ > contact + release/2 && r > r₋₁` (opening-velocity cue; two frames of evidence, so a single-frame landmark glitch can never drop a grab; off during fast motion, where blur makes the ratio noisy). On release `rearm = T_eff − 0.03` (and `engageAt` shows it from that frame on): re-pinching right after a release must close below that (even when it is below `enter`) until a later frame has `r > enter`.
+5. Tap duration is still measured from the engage frame to the first open frame; the drag is frozen at the last closed cursor while pending, and a one-hand `move`/`pan` is applied once more at that position before it commits (no smear when the hand opens, also when the cue releases without a pending frame).
+
+Consequences tests can rely on (synthetic `pinch`/`middlePinch` poses have ratio ≈ 0.05–0.07; `open`, `point`, `victory`, `rock`, `thumbsUp` ≥ 0.7 or fail the reach gate; `fist` fails the reach gate):
+- From open, ratio 0.30 / 0.25 never engage at defaults; 0.21 engages.
+- After engaging at 0.10 (two frames, so `contact = 0.10`): ratios ≤ 0.17 hold the pinch; after a frame ≤ 0.135, two consecutive frames at 0.18–0.32 release on the second one; a single frame above `T` followed by a closed frame does not release.
+- Rising cue: 0.10, 0.10, 0.15 (> contact + 0.035, still closed), 0.20 (> T = 0.17 and rising) → released on the 0.20 frame. Measured in the browser with raw frames 33 ms apart: `[1, 0.30, 0.25, 0.21, 0.12, 0.12, 0.15, 0.17, 0.20, 0.25]` → `pinching` `[F, F, F, T, T, T, T, T, F, F]`.
+- Synthetic `pinch` → `open` at 60 fps: `pinching` is `false` on the **second** open frame (it was the 4th with the old 60 ms); `gestureMode` goes `hover` on that frame.
+- Fast motion (≥ 1600 px/s): contact 0.10 → `T_eff = min(0.32, 0.17 + 0.08) = 0.25`; ratio 0.24 holds, two frames at 0.26 release on the second; ratios > 0.32 release on the second open frame at any speed.
+
+**Saved tuning migration.** Tunings saved before pinch v2 (no `pinch.release` key in `localStorage['hands.tuning']`): if `pinch` holds the old defaults (`enter 0.32, exit 0.45`), it is replaced by the new defaults silently. Otherwise (the user had moved the sensitivity slider) `enter`/`exit` are kept, `releaseMs`/`release` get the new defaults, and a one-time info toast says so ("Pinch detection is tighter now…"). The migrated tuning is saved at once (the migration happens once).
+
+**State** (`getState().hands[i]`, new field):
+
+```ts
+pinchMeter: {
+  index:  { ratio: number; engageAt: number; releaseAt: number; contact: number | null; engaged: boolean };
+  middle: { ratio: number; engageAt: number; releaseAt: number; contact: number | null; engaged: boolean };
+};
+// ratio     — this frame's measured ratio for that finger (the raw measurement, even while the other latch wins)
+// engageAt  — E of step 1 (the current engage threshold)
+// releaseAt — T_eff of step 2 while engaged; while not engaged: min(exit, engageAt + release) (where it would release at most)
+// contact   — the adaptive contact level while engaged, else null
+```
+
+### 11.2 Live pinch meter and HUD
+
+| testid | Element / notes |
+| --- | --- |
+| `setting-pinch` | (**changed**) Settings → Tracking, "Pinch sensitivity" slider = `pinch.enter`, range 0.12–0.40, step 0.01. Setting it also sets `exit = enter + 0.10`. |
+| `setting-pinch-release` | Settings → Tracking, "Release tightness" slider = `pinch.release`, range 0.03–0.15, step 0.01 (lower = releases sooner after the fingers part). |
+| `pinch-meter` | Live meter under those sliders (updates ~15×/s while visible). With no tracked hand it contains `pinch-meter-empty`. Otherwise one `pinch-meter-row` per tracked hand and finger (`data-hand="Left|Right"`, `data-finger="index|middle"`, `data-ratio` = ratio with 2 decimals, `data-engaged="true|false"`), each drawing the ratio on a 0–0.6 scale with markers at `engageAt` and `releaseAt`, and the word "Pinched" / "Open". |
+| `hud-pinch` | Perf HUD row "Pinch ratio" (updates 4×/s): per tracked hand `<L|R> <thumb↔index ratio, 2 decimals> · pinched` or `· open` — `R`/`L` = the hand's handedness (first letter) — hands in internal track order joined by two spaces, e.g. `R 0.05 · pinched` or `R 0.05 · pinched  L 1.15 · open`; `N/A` with no hand. (No `●`/`○` glyphs.) |
+
+`pinchMeter.<finger>.releaseAt` (and the meter's release marker) is the threshold **used when that frame was evaluated**: on an engaged frame it is computed from `contact` *before* that frame updated it, so after a closed frame that lowered `contact`, `releaseAt` still reflects the previous `contact` (it trails `contact` by one frame: `releaseAt = min(exit, contact₋₁ + release)`, plus the fast-motion allowance, still capped at `exit`). On the engage frame it is `min(exit, contact + release)` with that frame's `contact`; on the release frame and while not engaged it is `min(exit, engageAt + release)`.
+
+"Reset gestures & tracking to defaults" (`settings-reset`) resets the pinch values too, but leaves `snap` (a Display setting) as it is.
+
+### 11.3 Snapping (smart guides)
+
+**Tuning** (new, persisted with the rest; `getTuning().snap`, `setTuning({ snap: {...} })`):
+
+```ts
+snap: {
+  enabled: boolean;        // true
+  thresholdPx: number;     // 6  — mouse / touch / pen, screen px (clamped 2–24)
+  handThresholdPx: number; // 10 — hand gestures, screen px (clamped 2–32)
+  spacing: boolean;        // true — equal-spacing snapping
+}
+```
+
+Toggle: Settings → Display `setting-snap` (switch), command palette `cmd-snap` (action id `snap`, "Snapping on / off"), hotkey **`⇧S`**. Each toggle via hotkey/palette shows an info toast ("Snapping on" / "Snapping off"). **With `snap.enabled === false` every drag, resize and gesture behaves exactly as before this section** (no guide, no position change).
+
+**Where it applies.** Pointer drag-move (mouse, touch, pen), pointer corner-handle resize (single item or group), hand `move` (one-hand pinch on items), hand `twoHandItems`. Never: rotate handle, crop, nudge (arrows), align/arrange actions, pan/zoom, taps (a tap restores its micro-movement as before).
+
+**Suspend.** Holding **⌘ (Mac) / Ctrl** while dragging suspends snapping for as long as it is held (pointer: the move event's `metaKey || ctrlKey`; hand gestures: the key held on the keyboard). Releasing it snaps again on the next move/frame.
+
+**Candidates** are gathered once when the drag starts: every item whose world AABB intersects the viewport at that moment, excluding the moving items and anything selected (locked items are candidates), at most the 256 nearest to the moving box. Each candidate contributes, per axis, three lines from its world AABB (rotated items use their AABB): x: left, centre, right; y: top, centre, bottom.
+
+**Moving box** = world AABB of the moving item(s) (union for several; rotated items by AABB), after the raw transform of this frame.
+
+**Translation snap** (move, two-hand): solved **independently per axis**. For each moving line (`x`: left, centre, right of the moving box) and each candidate line, the distance in **screen px** is `|line − movingLine| × zoom`. The nearest candidate within the threshold (`thresholdPx` for pointer, `handThresholdPx` for hands) wins; on a tie an alignment beats an equal-spacing target. **Hysteresis:** once snapped, that target is kept while the raw distance stays within `1.5 × threshold` (9 px pointer / 15 px hands by default) even if no target is within the engage threshold — another target only takes over by being within the engage threshold and nearer. The snapped offset is added to every moving item. Rotation and scale are never changed by snapping.
+
+**Equal spacing** (`snap.spacing`, translation only): along x, using candidates whose y-range overlaps the moving box (and along y, x-overlap):
+- *between*: nearest overlapping neighbour A on the left and B on the right → the moving box is centred so the gaps A↔box and box↔B are equal (only if they would be ≥ 0);
+- *continue a gap*: nearest neighbour A on the left whose own nearest left neighbour (overlapping A) is A′ → the box goes `gap(A′, A)` to the right of A; symmetrically to the left of a right neighbour B using `gap(B, B′)`.
+These compete with alignment lines in the same nearest-wins rule. A neighbour counts while its near edge is at most `1.5 × threshold` screen px inside the moving box's edge (so a box that already sits at the equal gap keeps finding it).
+
+**Resize snap** (pointer corner handles): the opposite corner stays fixed (pivot `P`), aspect stays locked. Per axis, the moving edge is the box edge farther from `P`; for each candidate line `v`, the scale that puts that edge on `v` is a candidate; the one whose edge is nearest in screen px (within `thresholdPx`, same hysteresis) wins and sets the uniform scale for both axes. Never smaller than the existing minimum scale.
+
+**Commit.** The snapped transform is what is committed; still exactly one undo step per drag / gesture (labels unchanged).
+
+**Guides.** While a snap is active the canvas draws the guides **above the selection outline and handles**, all in one guide colour (magenta-pink `#ff4fc3`, CSS `--guide`) over a dark halo (3 CSS px, 60 % black) so they read on light and dark images: one CSS px wide, rounded to whole device px and pixel-aligned. Alignment guide: for every moving line that coincides (within 0.5 screen px) with a candidate line, spanning the moving box and all items on that line, **extended 14 screen px past both ends** with short end caps (±3 px). Equal-spacing indicator: a segment across every equal gap with ±5 px end ticks, drawn 70 % of the way into the two boxes' overlap on the other axis (off-centre, so a centre-alignment guide never hides it). They disappear when the drag ends or snapping is suspended or turned off. The extension, caps, halo and colour are drawing only: `getState().snap` values are not affected.
+
+**State** (`getState().snap`, new): the guides currently shown, `[]` when none.
+
+```ts
+snap: Array<{
+  kind: 'align' | 'spacing';
+  axis: 'x' | 'y';
+  pos: number;   // world. align: the line's coordinate on `axis` (axis 'x' → vertical line x = pos)
+                 //        spacing: the coordinate on the OTHER axis where the gap segment is drawn (70 % into the overlap)
+  from: number;  // world. align: extent along the other axis; spacing: gap start on `axis`
+  to: number;    //        align: extent end;                  spacing: gap end on `axis`
+}>;
+```
+
+Example: dragging an item so its left edge meets another item's left edge at world x = 120 → `snap` contains `{ kind: 'align', axis: 'x', pos: 120, from: <min top>, to: <max bottom> }` and the item's `aabb.x === 120` (to float precision).
+
+### 11.4 Tutorial
+
+The help sheet (`help-sheet`, `?` / `btn-help`) now has two tabs: **`help-tab-tutorial`** ("Tutorial", first) and **`help-tab-reference`** ("Gestures & shortcuts" — the previous content; the Layout group gains "Snapping on / off ⇧S" and "Place freely (hold while dragging) ⌘/Ctrl"). **Changed:** the sheet opens on the tab last used (remembered in `localStorage['hands.helpTab']`, written when the user clicks a tab), **`tutorial` by default** — tests that read the reference content must click `help-tab-reference` first (or set that key to `"reference"` before load). **Changed:** the dialog title follows the tab ("Tutorial" / "Shortcuts & gestures"), and the scroll region's accessible name is "Tutorial" on the Tutorial tab (still "Shortcuts and gestures" on the reference tab).
+
+| testid | Element / notes |
+| --- | --- |
+| `tutorial` | The list (`<ol>`) of tutorial cards inside the Tutorial tab. |
+| `tutorial-card` | 7 cards in order, `data-card` = `add-images`, `camera`, `cursor`, `pinch`, `two-hands`, `poses`, `snapping`. Each has a heading (step number + title), one line of copy and an inline-SVG looping illustration (`aria-hidden`; a static frame under `prefers-reduced-motion: reduce`). |
+| `tutorial-start-tour` | Button "Start the interactive tour", next to the tabs (shown only on the Tutorial tab, so it is visible without scrolling): closes the sheet and opens the gesture tour (`coach`). Focus goes back to the sheet's opener when the tour closes. |
+| `empty-how-it-works` | Empty-state link "How it works" → opens the help sheet on the Tutorial tab (not remembered as the last tab). |
+
+Other entry points: command palette `cmd-quick-tutorial` (action `quick-tutorial`, "Tutorial — quick start", opens the sheet on the Tutorial tab); the first camera-on toast ("Hand control is on…", only shown once per browser when the camera is turned on through the UI) has a second button **"Tutorial"** (sonner cancel-style button) next to "Start tour". **Changed:** the existing action `tutorial` (board menu `menu-tutorial`, `cmd-tutorial`) is relabelled "Interactive gesture tour" (same behaviour); typing "tutorial" in the palette now lists both.
+
+### 11.5 Other changes
+
+- `listActions()` gains `snap` (keys `['⇧','S']`, group `Layout`) and `quick-tutorial` (group `Help`).
+- Keyboard: `⇧S` toggles snapping. ⌘/Ctrl held during a drag suspends snapping (they still toggle selection on press, as before).
+- Settings "Display settings" description now reads "Snapping, performance readout and motion." The Display tab's first row is `setting-snap`.
+- The perf HUD gains the `hud-pinch` row between `hud-smoothing` and `hud-render`.
+- **Escape closes any dialog even right after it opened** (`camera-consent`, `help-sheet`, settings, palette, URL, rename, delete): an Escape pressed with focus inside a dialog that the dialog's own Radix layer did not handle (its listener attaches one non-urgent render after opening, and a stale tooltip layer of the opener could take the key meanwhile) is handled by `DialogContent` itself — same close path, same focus return. Escape inside a nested select / menu still closes only that select / menu.
+
+### 11.6 Clarifications (exact behaviour)
+
+- **Guide extents.** `getState().snap[].from/to` are pure world coordinates: for `align`, the min/max of the moving box and of every candidate box having a line on `pos` (within 0.5 screen px), along the other axis. The 14 screen-px extension (and the end caps) are **drawing only** — not in `from/to`.
+- **Spacing guides.** `pos` = `lo + 0.7 × (hi − lo)` of the overlap, on the other axis, of the two boxes bounding that gap (`lo = max` of their low edges, `hi = min` of their high edges). Every spacing snap emits exactly **2** `spacing` entries for its axis: *between* → [A.hi, box.lo] and [box.hi, B.lo]; *continue a gap* → the reference gap [A′.hi, A.lo] (or [B.hi, B′.lo]) and the new gap [A.hi, box.lo] (or [box.hi, B.lo]). `align` entries for coinciding lines (≤ 3 per axis) are listed too; order: per axis x then y, aligns (low, centre, high) before that axis's spacing entries; at most 16 entries total.
+- **`hud-pinch`.** The leading letter is the first letter of the track's handedness (`R` = Right, `L` = Left); hands appear in internal track-slot order (not sorted), joined by two spaces, e.g. `R 0.05 · pinched  L 1.15 · open`. Ratio = thumb↔index ratio with 2 decimals.
+- **`pinchMeter` timing.** It is read live from the pipeline, which `pushFrame` / `pushRawFrame` update synchronously, so `getState()` right after a push reflects that frame (including `engageAt`/`releaseAt`/`contact` of that frame). On the frame a release is confirmed, `engageAt` already shows the re-arm value.
+- **ARIA.** Help tabs: Radix Tabs — `role="tablist"` container, `help-tab-*` are `role="tab"` buttons with `aria-selected="true|false"`, `data-state="active|inactive"`, `aria-controls` → `role="tabpanel"`. Sliders (`setting-pinch`, `setting-pinch-release`): the testid is on the slider root (a span); the focusable `role="slider"` is its thumb (`getByTestId(id).getByRole('slider')`) with `aria-valuenow`, `aria-valuemin`, `aria-valuemax` (0.12/0.40 and 0.03/0.15), `aria-orientation="horizontal"` and `aria-label` = the row label ("Pinch sensitivity" / "Release tightness"). `setting-snap`: the testid is on the `button` with `role="switch"` and `aria-checked="true|false"` (also `data-state="checked|unchecked"`), labelled "Snapping" via `<label for="setting-snap">`.

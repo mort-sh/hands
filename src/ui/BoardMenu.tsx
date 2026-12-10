@@ -148,7 +148,7 @@ export function BoardMenu() {
             <Settings2 /> Hand & gesture settings…<MenuKeys>{MOD},</MenuKeys>
           </DropdownMenuItem>
           <DropdownMenuItem data-testid="menu-tutorial" onSelect={() => run('tutorial')}>
-            <GraduationCap /> Gesture tutorial
+            <GraduationCap /> Interactive gesture tour
           </DropdownMenuItem>
           <DropdownMenuItem data-testid="menu-palette" onSelect={() => run('palette')}>
             <CommandIcon /> Command palette<MenuKeys>{MOD}K</MenuKeys>

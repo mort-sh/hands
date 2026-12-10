@@ -56,19 +56,36 @@ const TUNING_KEY = 'hands.tuning';
  */
 const UPSAMPLE_CHOSEN_KEY = 'hands.upsampleChosen';
 
-function loadTuning(): Tuning {
+/** What loading the saved tuning did with a pinch tuning saved before pinch v2. */
+export type PinchMigration = 'none' | 'defaults' | 'custom';
+
+function loadTuning(): { tuning: Tuning; migration: PinchMigration } {
   const t = cloneTuning(DEFAULT_TUNING);
+  let migration: PinchMigration = 'none';
   try {
     const raw = localStorage.getItem(TUNING_KEY);
     if (raw) {
       const saved = JSON.parse(raw) as DeepPartial<Tuning>;
       if (!localStorage.getItem(UPSAMPLE_CHOSEN_KEY)) delete saved.upsample;
+      const p = saved.pinch;
+      if (p && p.release === undefined) {
+        // Saved before pinch v2 (adaptive release). Everyone leaves the old loose thresholds: the old
+        // defaults become the new ones; a slider choice keeps its sensitivity (enter/exit) only.
+        if (p.enter === undefined || (p.enter === 0.32 && p.exit === 0.45)) {
+          delete saved.pinch;
+          migration = 'defaults';
+        } else {
+          saved.pinch = { enter: p.enter, ...(p.exit === undefined ? {} : { exit: p.exit }) };
+          migration = 'custom';
+        }
+      }
       mergeTuning(t, saved);
+      if (migration !== 'none') localStorage.setItem(TUNING_KEY, JSON.stringify(t));
     }
   } catch {
     /* corrupt or blocked storage → defaults */
   }
-  return t;
+  return { tuning: t, migration };
 }
 
 /**
@@ -78,6 +95,8 @@ function loadTuning(): Tuning {
  */
 export class HandsController {
   readonly tuning: Tuning;
+  /** How a pre-v2 saved pinch tuning was migrated at load ('custom' → the app tells the user). */
+  readonly pinchMigration: PinchMigration;
   readonly ctx: MappingContext & { tuning: Tuning };
   readonly pipeline: HandPipeline;
   readonly gestures: GestureEngine;
@@ -114,7 +133,9 @@ export class HandsController {
     source: InputSource,
     private readonly perf: PerfStats,
   ) {
-    this.tuning = loadTuning();
+    const loaded = loadTuning();
+    this.tuning = loaded.tuning;
+    this.pinchMigration = loaded.migration;
     this.ctx = { viewportWidth: 1, viewportHeight: 1, aspect: 4 / 3, tuning: this.tuning };
     this.pipeline = new HandPipeline(this.ctx);
     this.gestures = new GestureEngine(editor, this.tuning);

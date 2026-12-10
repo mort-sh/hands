@@ -292,7 +292,8 @@ export class PointerController {
   private startHandle(h: HandleId | 'rotate', f: SelectionFrame, p: { x: number; y: number }): void {
     const ed = this.editor;
     ed.beginTransaction(h === 'rotate' ? 'Rotate' : 'Scale');
-    this.session.start(ed.movableSelection());
+    // Corner handles snap (resize); the rotate handle never does.
+    this.session.start(ed.movableSelection(), h === 'rotate' ? null : 'pointer');
     if (h === 'rotate') {
       this.pivotX = f.wx;
       this.pivotY = f.wy;
@@ -343,6 +344,8 @@ export class PointerController {
       return;
     }
     const z = ed.camera.zoom;
+    // ⌘ / Ctrl held while dragging suspends snapping (Photoshop behaviour).
+    if (this.mode !== 'pan' && this.mode !== 'marquee') ed.snapSuspended = e.metaKey || e.ctrlKey;
     switch (this.mode) {
       case 'crop':
         this.moveCrop(p);
@@ -356,7 +359,7 @@ export class PointerController {
           return;
         }
         ed.beginTransaction('Move');
-        this.session.start(targets);
+        this.session.start(targets, 'pointer');
         this.setMode('move');
         this.session.translate((p.x - this.sx) / z, (p.y - this.sy) / z);
         break;
@@ -382,7 +385,7 @@ export class PointerController {
         const wx = p.x / z + ed.camera.x - this.pivotX;
         const wy = p.y / z + ed.camera.y - this.pivotY;
         const s = Math.max(0.02, (wx * this.dirX + wy * this.dirY) / this.dirLen2);
-        this.session.scaleAbout(this.pivotX, this.pivotY, s);
+        this.session.scaleAbout(this.pivotX, this.pivotY, s, 0.02);
         break;
       }
       case 'rotate': {
@@ -390,7 +393,7 @@ export class PointerController {
         const cy = (this.pivotY - ed.camera.y) * z;
         let d = wrapAngle(Math.atan2(p.y - cy, p.x - cx) - this.angle0);
         if (e.shiftKey) d = snapAngle(this.rot0 + d, SNAP) - this.rot0;
-        this.session.similarity(this.pivotX, this.pivotY, this.pivotX, this.pivotY, 1, d);
+        this.session.rotateAbout(this.pivotX, this.pivotY, d);
         break;
       }
       default:

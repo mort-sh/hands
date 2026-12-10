@@ -97,10 +97,10 @@ export class GestureEngine {
         if (this.grab) {
           if (a && (!a.active || a.index.engaged || a.middle.engaged || t - a.grabSeenT >= GRAB_RELEASE_MS))
             this.finish(false, !!a && a.active);
-        } else if (a && (!a.active || !a.index.engaged)) this.finish(a.index.up && a.active, a.active);
+        } else if (a && (!a.active || !a.index.engaged)) this.endAtHold(t, a);
         break;
       case 'move':
-        if (a && (!a.active || !a.index.engaged)) this.finish(a.index.up && a.active, a.active);
+        if (a && (!a.active || !a.index.engaged)) this.endAtHold(t, a);
         break;
       case 'oneHandZoom':
         if (a && (!a.active || !a.middle.engaged)) this.finish(false, false);
@@ -240,13 +240,24 @@ export class GestureEngine {
     if (m !== was && this.active && this.a) this.onEvent?.({ type: 'start', mode: m, handId: this.a.id });
   }
 
+  /** Drag position for a pinch: frozen at the last closed frame while a release is pending or confirmed. */
   private cx(tr: HandTrack, l: PinchLatch): number {
     if (this.grab) return tr.x;
-    return l.pending || !tr.present ? l.holdX : tr.x;
+    return l.pending || l.up || !tr.present ? l.holdX : tr.x;
   }
   private cy(tr: HandTrack, l: PinchLatch): number {
     if (this.grab) return tr.y;
-    return l.pending || !tr.present ? l.holdY : tr.y;
+    return l.pending || l.up || !tr.present ? l.holdY : tr.y;
+  }
+
+  /**
+   * Ends a one-hand pinch drag. On a confirmed release the gesture is applied once more at the last
+   * closed position first (the opening-velocity cue can release without a pending frame), so the
+   * drop never smears toward where the opening hand drifted.
+   */
+  private endAtHold(t: number, a: HandTrack): void {
+    if (a.active && a.index.up) this.apply(t);
+    this.finish(a.index.up && a.active, a.active);
   }
 
   private startSingle(tr: HandTrack): void {
@@ -266,7 +277,7 @@ export class GestureEngine {
       if (!ed.board.isSelected(hit.id)) ed.select([hit.id]);
       ed.beginTransaction('Move');
       this.txOpen = true;
-      this.session.start(targets);
+      this.session.start(targets, 'hand');
       this.setMode('move');
     } else {
       this.cam0x = ed.camera.x;
@@ -330,7 +341,7 @@ export class GestureEngine {
         itemsMode = true;
         ed.beginTransaction('Transform');
         this.txOpen = true;
-        this.session.start(targets);
+        this.session.start(targets, 'hand');
       }
     } else {
       ed.history.relabel('Transform');
@@ -384,7 +395,7 @@ export class GestureEngine {
       case 'pan': {
         const x = this.cx(a, a.index);
         const y = this.cy(a, a.index);
-        if (a.present && (this.grab || !a.index.pending)) this.vel.add(x, y, t);
+        if (a.present && (this.grab || (!a.index.pending && !a.index.up))) this.vel.add(x, y, t);
         ed.camera.set(this.cam0x - (x - this.c0x) / this.cam0z, this.cam0y - (y - this.c0y) / this.cam0z, this.cam0z);
         break;
       }

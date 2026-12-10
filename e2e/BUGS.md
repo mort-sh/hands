@@ -1,6 +1,10 @@
 # E2E findings
 
-Closing run against the app snapshot `e2e/.snapshot/app`, **tree hash `df0ab2d27070`** (`bash scripts/snapshot.sh build`, 2026-12-10T09:04:59Z; the script does not print a hash, so it is the sha1 of the sorted per-file sha1s of `src`, `docs`, `index.html`, `package.json`, `vite.config.*`; stored in `.snapshot/HASH`; the earlier `6a1ac4cab62d` was computed by a different method, so the two are not comparable). Earlier rounds ran on `6a1ac4cab62d`, `c59574fae785`, `8538f048c8f7`. Numbers are in `RESULTS.md`.
+**Round 5 (closing, after the polish round): tree hash `464b7490d19f`** (same method, `.snapshot/HASH`). Round 4 was `6a0079da273d`.
+
+**Round 4 (snapping, pinch v2, tutorial): tree hash `6a0079da273d`** (same hash method, stored in `.snapshot/HASH`; the intermediate `f7f314a1e588` was replaced after the doc clarifications). No app bugs found; numbering for new bugs continues at 13.
+
+Previous closing run against the app snapshot `e2e/.snapshot/app`, **tree hash `df0ab2d27070`** (`bash scripts/snapshot.sh build`, 2026-12-10T09:04:59Z; the script does not print a hash, so it is the sha1 of the sorted per-file sha1s of `src`, `docs`, `index.html`, `package.json`, `vite.config.*`; stored in `.snapshot/HASH`; the earlier `6a1ac4cab62d` was computed by a different method, so the two are not comparable). Earlier rounds ran on `6a1ac4cab62d`, `c59574fae785`, `8538f048c8f7`. Numbers are in `RESULTS.md`.
 Traces: `e2e/failure-traces/<dir>/trace.zip` (`npx playwright show-trace …`). Reproduce any entry with
 `env -u CI npx playwright test --project=<project> <spec file> -g "<title fragment>"` (the shell may export `CI=true`, which switches to software GL).
 
@@ -8,7 +12,7 @@ Severity: **high** = broken contract behaviour users hit · **medium** = contrac
 
 ## Open bugs
 
-None. Bugs 10–12 are fixed (below); nothing new was found in the final run.
+None (round 4: nothing found on any engine). Bugs 10–12 are fixed (below).
 
 ## Fixed (verified on `df0ab2d27070`)
 
@@ -28,14 +32,13 @@ Every regression spec below passes on every engine it runs on (full runs: chromi
 | 10 | Help sheet's scroll region not keyboard-focusable (axe `scrollable-region-focusable`, 1280×800 / 1024×640) | `a11y.spec.ts` › axe: help sheet and URL dialog (all viewports, 3 engines); `m3-contract` › scrollable dialog bodies (named `role=region`, `tabindex=0` only while overflowing, PageDown scrolls) |
 | 11 | Outside click on the help sheet left focus on `<body>` | `m3-contract` › help sheet: an outside click returns focus to the opener (3 engines) |
 | 12 | Closing the tour with the mouse left focus on `<body>` | `m3-contract` › tour focus (3 engines) |
+| 13 | `camera consent: Escape returns focus to the opener` flaked (seen 3×): Escape right after a dialog opens was swallowed by a stale tooltip layer of the opener; the spec had a wait-for-focus workaround | `m3-contract` › Escape right after the consent dialog opens, 20× at 6× CPU throttling (chromium); › Escape in a settings dropdown closes only the dropdown; the workaround was removed from the generic focus-return test (verified on `464b7490d19f`, `--repeat-each=3`: 516/516) |
 
 Also verified from the final contract (all passing): error boundary (`triggerRenderError` → `error-fallback`, `getLastError` `{source:'runtime'}`, `error-reload` restores the board), hotkeys right after closing an overlay (`Escape` then `⌘,` / `?` / `h` / `g`), non-modal menus (outside press reaches the board), input-modality rings, toasts above the toolbar, per-tab settings titles, "Move the cursor" help wording, keycaps, selection bar never over a handle / never over an image after fit-all (3 viewports), tracker errors (single `tracker-retry`, no `camera-preview`, `getLastError` `{source:'tracker'}`), motion-aware pinch release (§5.3), frame smoothing (`getPerf().smoothing`, `hud-smoothing`, `setting-upsample`).
 
 ## Observed once, not reproduced (no app defect established)
 
-- The consent-Escape flake below did not recur in this closing run (`--repeat-each=2` on chromium-synthetic now: 554/554, plus the single full run: 277/277).
 
-- **`focus return … › camera consent: Escape returns focus to the opener` failed once** (chromium, one of three `--repeat-each` copies in the first repeat run; `toBeHidden` on `camera-consent` timed out after Escape). It passed in the second repeat run (3/3), 40/40 in isolation with 10 workers, 6/6 in a 12-worker run alongside the fuzz specs, 15/15 next to the perf specs and 40/40 under 6× CPU throttling (probe, with the accept button confirmed focused before Escape, as the spec now does). No trace was retained for the failing copy, so the cause is unknown; if it recurs, run with `--output=failure-traces` and look at whether the dialog re-opened.
 - **A Firefox run lost the pan glide once** (`mouse.spec.ts` › a fast pan glides after release…). By design the release velocity is zeroed if the pointer was idle > 80 ms before the button went up (`VelocityTracker.releaseVelocity`); a harness stall between the last move and the release does exactly that. The spec now measures the move→up gap in-page and redoes a drag that violates "released within 60 ms of the last move" (the glide assertions are unchanged); 30/30 afterwards.
 - A bare modifier press (Shift, Ctrl, Alt, Meta) does not switch `data-modality` to `keyboard`; any other key does (probe, chromium). §10.7 says "any key press"; modifiers are plausibly excluded on purpose, so no spec depends on it.
 - In Firefox a control focused by the mouse does not match `:focus-visible` after a plain key press (it does after Tab / Shift+Tab); the modality spec therefore returns to the control with Tab / Shift+Tab.
@@ -60,3 +63,5 @@ Also verified from the final contract (all passing): error boundary (`triggerRen
 3. `tracker.cameraOn` while in `error` after a failed `getUserMedia` is `true` (the user asked for the camera); the contract does not say, so no spec asserts it.
 4. Frame-to-frame cursor lag of the One-Euro filter is not specified numerically; the moving-hand camera test bounds it empirically (rms 49 px measured, 60 px allowed).
 5. `getPerf().smoothing.reason` strings are not enumerated; specs match `/software/i` and `/setting/i` only.
+6. (Resolved: §11.6 now states the one-frame trail) §11.2 `pinchMeter.releaseAt` while engaged is the threshold *used to evaluate the frame just pushed*: on the engage frame it uses contact 0.22 (→ 0.29) and on the 2nd closed frame it still shows 0.29 although `contact` already reads 0.10 (→ 0.17 from the 3rd frame). §11.6 says the meter reflects "`contact` of that frame"; the two fields are one frame apart. Specs assert the settled value (3rd closed frame).
+7. (Round 4) Pointer coordinates are integer CSS px on Firefox/WebKit under Playwright (fractional `mouse.move` is rounded); snap specs use integer offsets, so thresholds are probed at 8/10 px for the 9 px hold, not 8.5/9.5.

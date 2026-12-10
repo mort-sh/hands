@@ -162,6 +162,62 @@ describe('one-hand pinch', () => {
   });
 });
 
+describe('snapping with hands', () => {
+  // Items are 200×100. Target at (300, 200): x 200..400, y 150..250.
+  it('a one-hand move snaps to another item’s edge (hand threshold), commits the snapped spot in one step', () => {
+    addItem(300, 200);
+    const id = addItem(700, 500);
+    editor.clearSelection();
+    editor.camera.set(0, 0, 1);
+    frame(R('pinch', 700, 500));
+    // Raw drop: left edge 600 − 392 = 208, 8 px from 200 (pointer would not snap; hands do at 10).
+    drag('Right', 700, 500, 308, 700);
+    expect(item(id).x).toBeCloseTo(300, 6);
+    expect(editor.snapGuides.count).toBeGreaterThan(0);
+    release(R('open', 308, 700));
+    expect(gestures.mode).toBe('hover');
+    expect(item(id).x).toBeCloseTo(300, 6);
+    expect(editor.snapGuides.count).toBe(0);
+    expect(editor.history.undoLabel).toBe('Move');
+    editor.undo();
+    expect(item(id)).toMatchObject(near(700, 500));
+  });
+
+  it('with snapping off a hand move is exactly the hand delta', () => {
+    addItem(300, 200);
+    const id = addItem(700, 500);
+    tuning.snap.enabled = false;
+    editor.snapSettings = tuning.snap;
+    frame(R('pinch', 700, 500));
+    drag('Right', 700, 500, 308, 700);
+    release(R('open', 308, 700));
+    expect(item(id)).toMatchObject(near(308, 700));
+    expect(editor.snapGuides.count).toBe(0);
+  });
+
+  it('⌘ / Ctrl held suspends snapping for hand drags too', () => {
+    addItem(300, 200);
+    const id = addItem(700, 500);
+    editor.snapSuspended = true;
+    frame(R('pinch', 700, 500));
+    drag('Right', 700, 500, 308, 700);
+    expect(item(id)).toMatchObject(near(308, 700));
+    editor.snapSuspended = false;
+    frame(R('pinch', 308, 700));
+    expect(item(id).x).toBeCloseTo(300, 6);
+  });
+
+  it('a quick pinch (tap) never snaps or moves anything', () => {
+    addItem(300, 200);
+    const id = addItem(205, 500); // left edge 105: no line within 10 px
+    frame(R('pinch', 205, 500));
+    frame(R('pinch', 203, 500));
+    release(R('open', 203, 500));
+    expect(item(id)).toMatchObject(near(205, 500));
+    expect(editor.board.selection).toEqual([id]);
+  });
+});
+
 describe('tap', () => {
   it('tap on an item selects only it, with no history and no residual movement', () => {
     const a = addItem(200, 400);

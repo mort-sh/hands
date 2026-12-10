@@ -16,3 +16,4 @@ playwright/.cache
 .omp/
 .a5c/
 *.log
+.vitest/

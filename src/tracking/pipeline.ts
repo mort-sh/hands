@@ -15,16 +15,26 @@ import { cameraNormToScreen, type MappingContext } from './synthetic';
 import type { Tuning } from './tuning';
 
 /**
- * Fast hand motion blurs the camera image and inflates the measured thumb↔finger gap, which used to
- * end drags mid-swipe. While engaged, the release threshold rises by up to `FAST_EXIT_BONUS` as the
- * raw cursor speed goes from `FAST_SPEED_MIN` to `FAST_SPEED_MAX` px/s. A deliberately opened hand
- * (ratio ≈ 0.8–1.2) still releases at any speed.
+ * Fast hand motion blurs the camera image and can inflate the measured thumb↔finger gap. While
+ * engaged, the release threshold rises by up to `FAST_RELEASE_BONUS` as the raw cursor speed goes
+ * from `FAST_SPEED_MIN` to `FAST_SPEED_MAX` px/s — but never above the absolute `pinch.exit`, so a
+ * visibly open hand releases at any speed.
  */
-export const FAST_EXIT_BONUS = 0.15;
-const FAST_SPEED_MIN = 300;
-const FAST_SPEED_MAX = 1500;
+export const FAST_RELEASE_BONUS = 0.08;
+const FAST_SPEED_MIN = 400;
+const FAST_SPEED_MAX = 1600;
+/** After a release, a re-pinch engages this far below the threshold it released at. */
+export const PINCH_REARM_GAP = 0.03;
 
-/** Hysteresis + release-debounce latch for one pinch type. Allocation free. */
+/**
+ * Pinch latch (one per finger). Allocation free. See docs/TEST_API.md §11.1.
+ *  - engage: ratio below `enter` (or, right after a release, below the re-arm level);
+ *  - adaptive release: `release` above the lowest two-frame maximum seen during this pinch (the
+ *    user's own contact level), capped by the absolute `exit` — so it lets go as soon as the
+ *    fingertips visibly part, whatever their personal "touching" ratio is;
+ *  - an open frame starts a pending release (motion frozen); the next open frame ≥ `releaseMs`
+ *    later confirms it, or the first one does when the ratio was already rising through the band.
+ */
 export class PinchLatch {
   engaged = false;
   /** Engaged on this frame. */
@@ -45,47 +55,85 @@ export class PinchLatch {
   travel = 0;
   /** Closed duration measured to the first open frame (valid when `up`). */
   duration = 0;
+  /** Ratio fed on the latest frame. */
+  ratio = Number.POSITIVE_INFINITY;
+  /** Adaptive contact level while engaged (lowest two-frame maximum), else +∞. */
+  contact = Number.POSITIVE_INFINITY;
+  /** Engage threshold in force on the latest frame. */
+  engageAt = 0;
+  /** Release threshold in force on the latest frame (while not engaged: the most it could be). */
+  releaseAt = 0;
+  private prev = Number.POSITIVE_INFINITY;
+  private rearm = Number.POSITIVE_INFINITY;
   private firstOpenT = 0;
 
-  /** `speed`: raw cursor speed, px/s (widens the release threshold during fast motion). */
-  update(closedRatio: number, gateOk: boolean, p: Tuning['pinch'], t: number, x: number, y: number, speed = 0): void {
+  /** `speed`: raw cursor speed, px/s (widens the release threshold during fast motion, up to `exit`). */
+  update(ratio: number, gateOk: boolean, p: Tuning['pinch'], t: number, x: number, y: number, speed = 0): void {
     this.down = false;
     this.up = false;
+    const prev = this.prev;
+    this.prev = ratio;
+    this.ratio = ratio;
     if (!this.engaged) {
-      if (gateOk && closedRatio < p.enter) {
+      if (!gateOk || ratio > p.enter) this.rearm = Number.POSITIVE_INFINITY;
+      const e = Math.min(p.enter, this.rearm);
+      this.engageAt = e;
+      this.releaseAt = Math.min(p.exit, e + p.release);
+      if (gateOk && ratio < e) {
         this.engaged = true;
         this.down = true;
         this.pending = false;
+        this.rearm = Number.POSITIVE_INFINITY;
+        this.contact = Math.min(p.enter, Math.max(ratio, prev));
         this.startT = this.holdT = t;
         this.startX = this.holdX = x;
         this.startY = this.holdY = y;
         this.travel = 0;
+        this.releaseAt = Math.min(p.exit, this.contact + p.release);
       }
       return;
     }
     const fast = Math.min(1, Math.max(0, (speed - FAST_SPEED_MIN) / (FAST_SPEED_MAX - FAST_SPEED_MIN)));
-    const open = !gateOk || closedRatio > p.exit + FAST_EXIT_BONUS * fast;
-    if (open) {
-      if (!this.pending) {
-        this.pending = true;
-        this.firstOpenT = t;
-      }
-      if (t - this.firstOpenT >= p.releaseMs) this.release();
-    } else {
+    const threshold = Math.min(p.exit, Math.min(p.exit, this.contact + p.release) + FAST_RELEASE_BONUS * fast);
+    this.releaseAt = threshold;
+    if (gateOk && ratio <= threshold) {
+      const two = Math.max(ratio, prev);
+      if (two < this.contact) this.contact = two;
       this.pending = false;
       this.holdX = x;
       this.holdY = y;
       this.holdT = t;
       const d = Math.hypot(x - this.startX, y - this.startY);
       if (d > this.travel) this.travel = d;
+      return;
     }
+    if (!this.pending) {
+      this.pending = true;
+      this.firstOpenT = t;
+      // Opening-velocity cue: the previous (closed) frame was already well into the band and the
+      // ratio keeps rising → the fingers are parting, no need to wait for a second open frame.
+      // Not during fast motion, where blur makes the ratio noisy (two open frames are needed then).
+      if (gateOk && fast === 0 && prev > this.contact + p.release / 2 && ratio > prev) {
+        this.release(threshold, p);
+        return;
+      }
+    }
+    if (t - this.firstOpenT >= p.releaseMs) this.release(threshold, p);
   }
 
-  private release(): void {
+  /**
+   * After a release, a re-pinch must close `PINCH_REARM_GAP` below the release point (which may be
+   * below `enter` for tight pinchers), until the ratio has risen above `enter` on a later frame.
+   */
+  private release(threshold: number, p: Tuning['pinch']): void {
     this.engaged = false;
     this.pending = false;
     this.up = true;
     this.duration = this.firstOpenT - this.startT;
+    this.contact = Number.POSITIVE_INFINITY;
+    this.rearm = threshold - PINCH_REARM_GAP;
+    this.engageAt = Math.min(p.enter, this.rearm);
+    this.releaseAt = Math.min(p.exit, this.engageAt + p.release);
   }
 
   /** Force-release (hand lost / reset). Not a tap. */
@@ -95,6 +143,10 @@ export class PinchLatch {
     this.down = false;
     this.up = false;
     this.travel = Number.POSITIVE_INFINITY;
+    this.contact = Number.POSITIVE_INFINITY;
+    this.prev = Number.POSITIVE_INFINITY;
+    this.rearm = Number.POSITIVE_INFINITY;
+    this.ratio = Number.POSITIVE_INFINITY;
   }
 }
 

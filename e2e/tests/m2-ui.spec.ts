@@ -206,6 +206,7 @@ test.describe('perf HUD, context menu, board menu', () => {
   test('help sheet lists the pose gestures', async ({ app, page }) => {
     await page.keyboard.press('?')
     await expect(page.getByTestId(TID.helpSheet)).toBeVisible()
+    await page.getByTestId('help-tab-reference').click() // the sheet opens on the Tutorial tab (TEST_API §11.4)
     await expect(page.getByTestId(TID.helpSheet)).toContainText(/fist/i)
   })
 })

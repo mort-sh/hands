@@ -30,6 +30,7 @@
   --color-hairline: var(--hairline);
   --color-success: var(--success);
   --color-warning: var(--warning);
+  --color-guide: var(--guide);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -57,6 +58,8 @@
   --destructive: oklch(0.72 0.16 25);
   --success: oklch(0.78 0.13 160);
   --warning: oklch(0.82 0.13 80);
+  /* Smart-guide colour (snap guides on the board and in the tutorial); THEME.guide in renderer.ts. */
+  --guide: #ff4fc3;
   --border: oklch(1 0 0 / 9%);
   --input: oklch(1 0 0 / 13%);
   --ring: oklch(0.79 0.105 262);
@@ -153,4 +156,98 @@ html[data-modality='pointer'] :is([data-slot='button']:not([data-variant='outlin
 /* The fade would also mask the keyboard focus ring; while focused the ring marks the region. */
 .scroll-fade:focus-visible {
   mask-image: none;
+}
+
+/*
+ * Tutorial illustrations (src/ui/Tutorial.tsx): one 3.2 s loop per card, transform/opacity only.
+ * The un-animated styles are the meaningful still frame shown with reduced motion.
+ */
+.tut-art * {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation-duration: 3.2s;
+  animation-iteration-count: infinite;
+  animation-timing-function: cubic-bezier(0.45, 0, 0.25, 1);
+}
+.tut-drop { animation-name: tut-drop; }
+.tut-blink { animation-name: tut-blink; }
+.tut-rise { animation-name: tut-rise; }
+.tut-sway { animation-name: tut-sway; }
+.tut-carry { animation-name: tut-carry; }
+.tut-open { opacity: 0; animation-name: tut-open; }
+.tut-pinched { animation-name: tut-pinched; }
+.tut-grow { animation-name: tut-grow; }
+.tut-left { animation-name: tut-left; }
+.tut-right { animation-name: tut-right; }
+.tut-ring { stroke-dashoffset: 0; animation-name: tut-ring; }
+.tut-guide { animation-name: tut-guide; }
+.tut-snap { animation-name: tut-snap; }
+@keyframes tut-drop {
+  0% { transform: translateY(-16px); opacity: 0; }
+  22%, 82% { transform: translateY(0); opacity: 1; }
+  100% { transform: translateY(0); opacity: 0; }
+}
+@keyframes tut-blink {
+  0%, 30% { opacity: 0.2; }
+  40%, 100% { opacity: 1; }
+}
+@keyframes tut-rise {
+  0% { transform: translateY(16px); opacity: 0; }
+  35%, 85% { transform: translateY(0); opacity: 1; }
+  100% { transform: translateY(16px); opacity: 0; }
+}
+@keyframes tut-sway {
+  0%, 100% { transform: translateX(-18px); }
+  50% { transform: translateX(18px); }
+}
+@keyframes tut-carry {
+  0%, 30% { transform: translateX(0); }
+  68%, 82% { transform: translateX(44px); }
+  100% { transform: translateX(0); }
+}
+@keyframes tut-open {
+  0%, 22% { opacity: 1; }
+  28%, 70% { opacity: 0; }
+  76%, 100% { opacity: 1; }
+}
+@keyframes tut-pinched {
+  0%, 22% { opacity: 0; }
+  28%, 70% { opacity: 1; }
+  76%, 100% { opacity: 0; }
+}
+@keyframes tut-grow {
+  0%, 20% { transform: scale(0.8) rotate(0deg); }
+  70%, 85% { transform: scale(1.35) rotate(-8deg); }
+  100% { transform: scale(0.8) rotate(0deg); }
+}
+@keyframes tut-left {
+  0%, 20% { transform: translateX(8px); }
+  70%, 85% { transform: translateX(-6px); }
+  100% { transform: translateX(8px); }
+}
+@keyframes tut-right {
+  0%, 20% { transform: translateX(-8px); }
+  70%, 85% { transform: translateX(6px); }
+  100% { transform: translateX(-8px); }
+}
+@keyframes tut-ring {
+  0%, 10% { stroke-dashoffset: 100; opacity: 1; }
+  70% { stroke-dashoffset: 0; opacity: 1; }
+  85%, 100% { stroke-dashoffset: 0; opacity: 0; }
+}
+@keyframes tut-guide {
+  0%, 46% { opacity: 0.3; }
+  52%, 84% { opacity: 1; }
+  100% { opacity: 0.3; }
+}
+@keyframes tut-snap {
+  0% { transform: translate(52px, 0); }
+  46% { transform: translate(4px, 0); }
+  52%, 84% { transform: translate(0, 0); }
+  100% { transform: translate(52px, 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tut-art * {
+    animation: none !important;
+  }
 }

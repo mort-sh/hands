@@ -1,7 +1,7 @@
 // Design-review gallery (Chromium, 1440x900 @2x). Run: npx playwright test --project=screenshots
 import { resolve } from 'node:path'
 import { test } from '../lib/fixtures'
-import { seedThree } from '../lib/scene'
+import { addAt, seedThree } from '../lib/scene'
 import type { App } from '../lib/fixtures'
 
 const OUT = resolve(__dirname, '../screenshots')
@@ -74,5 +74,63 @@ test.describe('screenshots', () => {
     await page.evaluate(() => window.__hands.select([])); await page.setViewportSize({ width: 1024, height: 640 })
     await page.getByTestId('board-menu').click(); await shot(app, '15c-small-viewport-board-menu')
     void seedThree
+  })
+  // ---- snapping, pinch v2 and tutorial (TEST_API §11) ----
+  test('help sheet: tutorial tab', async ({ app, page }) => {
+    await page.keyboard.press('?'); await page.getByTestId('help-sheet').waitFor(); await page.getByTestId('tutorial').waitFor()
+    await shot(app, '17-tutorial-tab')
+  })
+
+  /** drag M by `pointer` and hold the mouse down mid-snap while the screenshot is taken */
+  async function heldDrag(app: App, id: string, to: { x: number; y: number }) {
+    const it = (await app.state()).items.find((i) => i.id === id)!
+    const c = { x: it.screenAabb.x + it.screenAabb.width / 2, y: it.screenAabb.y + it.screenAabb.height / 2 }
+    await app.page.mouse.move(c.x, c.y); await app.page.mouse.down(); await app.page.mouse.move(c.x + to.x, c.y + to.y)
+  }
+
+  test('active snap with alignment guides (mouse drag held mid-snap)', async ({ app, page }) => {
+    await app.clear(); await app.resetCamera()
+    await page.evaluate(() => window.__hands.setTuning({ snap: { enabled: true } }))
+    await addAt(app, 'yellow', { x: 760, y: 420 }) // x 560..960, y 270..570
+    await addAt(app, 'purple', { x: 1150, y: 300 })
+    const m = await addAt(app, 'red', { x: 300, y: 460 }) // x 140..460
+    await app.settle()
+    await heldDrag(app, m, { x: 564 - 140, y: 0 }) // left edge 4 px past the yellow item's left edge ⇒ snapped to it
+    await shot(app, '18-snap-guides')
+    await page.mouse.up()
+  })
+
+  test('equal-spacing guides', async ({ app, page }) => {
+    await app.clear(); await app.resetCamera()
+    await page.evaluate(() => window.__hands.setTuning({ snap: { enabled: true } }))
+    await addAt(app, 'red', { x: 260, y: 450 }) // 100..420
+    await addAt(app, 'green', { x: 1180, y: 450 }) // 1020..1340
+    const m = await addAt(app, 'purple', { x: 720, y: 220 }) // 300 wide: centred ⇒ left = 570
+    await app.settle()
+    await heldDrag(app, m, { x: 4, y: 230 }) // raw left 574, y 4 px over ⇒ equal gaps (150 / 150)
+    await shot(app, '19-snap-equal-spacing')
+    await page.mouse.up()
+  })
+
+  test('settings → tracking: pinch sliders and the live pinch meter with a pinching hand', async ({ app, page }) => {
+    await page.keyboard.press('ControlOrMeta+,'); await page.getByTestId('settings-tab-tracking').click()
+    const h = app.newDriver({ realtime: true })
+    await h.move({ x: 720, y: 450 }, { ms: 0 }); h.set('Right', { pose: 'pinch' })
+    const play = h.play(h.hold(4000))
+    await page.locator('[data-testid="pinch-meter-row"][data-engaged="true"]').first().waitFor()
+    await shot(app, '20-settings-pinch-meter')
+    await play
+  })
+
+  test('perf HUD with the pinch row', async ({ app, page }) => {
+    await samples(app)
+    const h = app.newDriver({ realtime: true })
+    await h.move({ x: 720, y: 450 }, { ms: 0 }); h.set('Right', { pose: 'pinch' })
+    const play = h.play(h.hold(4000))
+    await page.keyboard.press('`')
+    await page.getByTestId('hud-pinch').waitFor()
+    await shot(app, '21-perf-hud-pinch')
+    await play
+    await page.keyboard.press('`')
   })
 })

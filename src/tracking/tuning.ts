@@ -38,8 +38,14 @@ export interface Tuning {
    * with the display, adds no latency.
    */
   upsample: boolean;
-  /** Thumb-tip↔finger-tip distance divided by palm length. Engage below `enter`, release above `exit`. */
-  pinch: { enter: number; exit: number; releaseMs: number };
+  /**
+   * Thumb-tip↔finger-tip distance divided by palm length (see `PinchLatch`). Engage below `enter`;
+   * release `release` above the pinch's own contact level, never later than the absolute `exit`;
+   * an open frame confirms the release `releaseMs` after the first open frame.
+   */
+  pinch: { enter: number; exit: number; release: number; releaseMs: number };
+  /** Smart-guide snapping while moving / resizing items (screen-px thresholds). */
+  snap: { enabled: boolean; thresholdPx: number; handThresholdPx: number; spacing: boolean };
   tap: { maxMs: number; maxMovePx: number };
   lostGraceMs: number;
   minConfidence: number;
@@ -64,7 +70,8 @@ export const DEFAULT_TUNING: Tuning = {
   smoothing: { enabled: true, minCutoff: 1.2, beta: 0.02, dCutoff: 1 },
   predictionMs: 0,
   upsample: false,
-  pinch: { enter: 0.32, exit: 0.45, releaseMs: 60 },
+  pinch: { enter: 0.22, exit: 0.32, release: 0.07, releaseMs: 15 },
+  snap: { enabled: true, thresholdPx: 6, handThresholdPx: 10, spacing: true },
   tap: { maxMs: 300, maxMovePx: 16 },
   lostGraceMs: 150,
   minConfidence: 0.5,
@@ -86,6 +93,7 @@ export function cloneTuning(t: Tuning): Tuning {
     ...t,
     smoothing: { ...t.smoothing },
     pinch: { ...t.pinch },
+    snap: { ...t.snap },
     tap: { ...t.tap },
     activeArea: { ...t.activeArea },
     poseActions: { ...t.poseActions },
@@ -121,7 +129,14 @@ export function mergeTuning(target: Tuning, patch: DeepPartial<Tuning>): Tuning 
   a.y0 = Math.min(Math.max(a.y0, 0), 0.9);
   if (a.x1 - a.x0 < 0.1) a.x1 = Math.min(1, a.x0 + 0.1);
   if (a.y1 - a.y0 < 0.1) a.y1 = Math.min(1, a.y0 + 0.1);
-  if (target.pinch.exit < target.pinch.enter) target.pinch.exit = target.pinch.enter;
+  const p = target.pinch;
+  p.enter = Math.min(0.6, Math.max(0.05, p.enter));
+  p.release = Math.min(0.3, Math.max(0.02, p.release));
+  p.releaseMs = Math.min(200, Math.max(0, p.releaseMs));
+  if (p.exit < p.enter + 0.02) p.exit = p.enter + 0.02;
+  const s = target.snap;
+  s.thresholdPx = Math.min(24, Math.max(2, s.thresholdPx));
+  s.handThresholdPx = Math.min(32, Math.max(2, s.handThresholdPx));
   target.cursorSpeed = Math.min(4, Math.max(0.25, target.cursorSpeed));
   target.poseHoldMs = Math.min(3000, Math.max(150, target.poseHoldMs));
   target.grabHoldMs = Math.min(2000, Math.max(0, target.grabHoldMs));

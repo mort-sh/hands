@@ -10,7 +10,7 @@ const POSES: Pose[] = ['fist', 'point', 'victory', 'thumbsUp', 'rock', 'open', '
 for (const seed of [7, 31337, 424242]) {
   test(`M2 mixed fuzz (seed ${seed}): mouse + keyboard + gestures + pose actions + board switches + undo/redo keep every invariant`, async ({ app, page }) => {
     test.setTimeout(300_000)
-    await app.open(); await app.exactCursor()
+    await app.open({ snap: true }); await app.exactCursor() // snapping ON: invariants only
     await seedThree(app)
     const r = rng(seed)
     const vp = app.viewport()

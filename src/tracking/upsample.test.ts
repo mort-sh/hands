@@ -1,31 +1,33 @@
 import { describe, expect, it } from 'vitest';
-import { FAST_EXIT_BONUS, HandPipeline, PinchLatch } from './pipeline';
+import { FAST_RELEASE_BONUS, HandPipeline, PinchLatch } from './pipeline';
 import { generateLandmarks } from './synthetic';
 import { cloneTuning, DEFAULT_TUNING } from './tuning';
 
 const P = DEFAULT_TUNING.pinch;
 
-/** Engages a latch, then feeds `ratio` for `frames` frames 33 ms apart at `speed` px/s. */
+/** Engages a latch at contact 0.1, then feeds `ratio` for `frames` frames 33 ms apart at `speed` px/s. */
 function run(ratio: number, frames: number, speed: number): PinchLatch {
   const l = new PinchLatch();
-  l.update(0.2, true, P, 0, 0, 0, 0);
+  l.update(0.1, true, P, 0, 0, 0, 0);
+  l.update(0.1, true, P, 16, 0, 0, 0);
   expect(l.engaged).toBe(true);
-  for (let i = 1; i <= frames; i++) l.update(ratio, true, P, i * 33, i * 10, 0, speed);
+  for (let i = 1; i <= frames; i++) l.update(ratio, true, P, 16 + i * 33, i * 10, 0, speed);
   return l;
 }
 
 describe('pinch release under fast motion', () => {
   it('motion-blur gap inflation during a fast drag does not drop the pinch', () => {
-    // 0.5 is above the resting release threshold (0.45) but within the fast-motion allowance.
-    expect(P.exit + FAST_EXIT_BONUS).toBeGreaterThan(0.5);
-    expect(run(0.5, 6, 2000).engaged).toBe(true);
+    // 0.23 is above the resting release threshold (0.1 + 0.07) but within the fast-motion allowance.
+    expect(0.1 + P.release + FAST_RELEASE_BONUS).toBeGreaterThan(0.23);
+    expect(run(0.23, 6, 2000).engaged).toBe(true);
   });
 
-  it('the same gap while moving slowly releases as before', () => {
-    expect(run(0.5, 6, 100).engaged).toBe(false);
+  it('the same gap while moving slowly releases', () => {
+    expect(run(0.23, 6, 100).engaged).toBe(false);
   });
 
-  it('a deliberately opened hand releases even at full speed', () => {
+  it('a visibly open hand (ratio above exit) releases even at full speed', () => {
+    expect(run(P.exit + 0.01, 6, 3000).engaged).toBe(false);
     expect(run(1.0, 6, 3000).engaged).toBe(false);
   });
 });

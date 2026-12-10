@@ -3,6 +3,7 @@ import type { App } from '../app/app';
 import { boxAabb, type Rect } from '../engine/math';
 import { createSelectionFrame, HANDLE_IDS, selectionFrame } from '../engine/handles';
 import type { RawFrame, SyntheticFrame } from '../tracking/hands';
+import type { PinchLatch } from '../tracking/pipeline';
 import type { SyntheticHand } from '../tracking/synthetic';
 import { cloneTuning, type DeepPartial, type Tuning } from '../tracking/tuning';
 
@@ -69,6 +70,10 @@ export function installTestApi(app: App): void {
             hoverItemId: t.hoverItemId,
             score: t.score,
             poseHold: t.posePending && !t.poseFired && t.poseProgress > 0 ? { pose: t.posePending, progress: t.poseProgress } : null,
+            pinchMeter: {
+              index: meter(t.metrics.indexPinch, t.index),
+              middle: meter(t.metrics.middlePinch, t.middle),
+            },
           })),
         gestureMode: ed.gestureMode,
         tracker: {
@@ -93,6 +98,7 @@ export function installTestApi(app: App): void {
         boardId: app.persistence.boardId,
         boardName: app.persistence.boardName,
         cropId: ed.cropId,
+        snap: ed.snapGuides.list.slice(0, ed.snapGuides.count).map((g) => ({ kind: g.kind, axis: g.axis, pos: g.pos, from: g.from, to: g.to })),
       };
     },
 
@@ -201,4 +207,8 @@ function toBase64(bytes: Uint8Array): string {
   let s = '';
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(s);
+}
+
+function meter(ratio: number, l: PinchLatch) {
+  return { ratio, engageAt: l.engageAt, releaseAt: l.releaseAt, contact: l.engaged ? l.contact : null, engaged: l.engaged };
 }

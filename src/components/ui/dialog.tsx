@@ -8,10 +8,26 @@ import { Button } from "@/components/ui/button"
 import { returnFocus } from "@/ui/focusReturn"
 import { XIcon } from "lucide-react"
 
+/**
+ * The dialog's `onOpenChange`, for the Escape fallback in `DialogContent`. Radix gives the Escape
+ * key to the highest dismissable layer *as of each layer's last render*, and layers re-render only
+ * on a later, non-urgent update after one mounts or unmounts. A dialog opened from a button whose
+ * tooltip was showing (keyboard focus opens it) is not "highest" until then, while the tooltip's
+ * stale listener still takes the Escape and only closes the tooltip. Reproduced under 6×/20× CPU
+ * throttling: about half / nearly all Escapes pressed right after opening the camera consent were
+ * lost, with focus already on its accept button.
+ */
+const DialogOpenChangeContext = React.createContext<((open: boolean) => void) | undefined>(undefined)
+
 function Dialog({
+  onOpenChange,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Root>) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />
+  return (
+    <DialogOpenChangeContext.Provider value={onOpenChange}>
+      <DialogPrimitive.Root data-slot="dialog" onOpenChange={onOpenChange} {...props} />
+    </DialogOpenChangeContext.Provider>
+  )
 }
 
 function DialogTrigger({
@@ -53,10 +69,15 @@ function DialogContent({
   children,
   showCloseButton = true,
   onCloseAutoFocus,
+  onEscapeKeyDown,
+  onKeyDown,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
 }) {
+  const onOpenChange = React.useContext(DialogOpenChangeContext)
+  // The last Escape this dialog's own Radix layer handled.
+  const handled = React.useRef<Event | null>(null)
   return (
     <DialogPortal>
       <DialogOverlay />
@@ -71,6 +92,19 @@ function DialogContent({
         onCloseAutoFocus={(e) => {
           onCloseAutoFocus?.(e)
           if (!e.defaultPrevented) returnFocus(e)
+        }}
+        onEscapeKeyDown={(e) => {
+          handled.current = e
+          onEscapeKeyDown?.(e)
+        }}
+        // Escape pressed inside this dialog (not inside a nested select or menu, whose portals are
+        // outside it in the DOM) that the dialog's layer did not see: close it ourselves.
+        onKeyDown={(e) => {
+          onKeyDown?.(e)
+          if (e.key !== "Escape" || e.nativeEvent.isComposing || !onOpenChange) return
+          if (handled.current === e.nativeEvent || !e.currentTarget.contains(e.target as Node)) return
+          e.preventDefault()
+          onOpenChange(false)
         }}
         {...props}
       >

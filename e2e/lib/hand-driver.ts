@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 import { makeRawHand, rawFrame, type RawHandOptions } from './raw-hand'
-import type { Handedness, HandSpec, Pose, RawFrame, SyntheticFrame } from './types'
+import type { Handedness, HandSpec, PinchMeterFinger, Pose, RawFrame, SyntheticFrame } from './types'
 
 export interface Pt { x: number; y: number }
 export type Easing = 'linear' | 'smooth'
@@ -27,6 +27,25 @@ export interface TraceSample {
   cursors: Array<{ x: number; y: number }>
   selection: number
   canUndo: boolean
+}
+
+/** One raw frame of rawPinchTrace: thumb–finger gap `ratio` (× palm length), optional whole-hand translation and frame gap. */
+export interface PinchStep {
+  ratio: number
+  /** whole-hand translation this frame, normalised camera units (raw cursor speed ≈ |dx|·1600 px per frame gap at the defaults) */
+  dx?: number
+  dy?: number
+  /** ms since the previous frame (default: the driver's frame time) */
+  dt?: number
+}
+export interface PinchTraceFrame {
+  pinching: boolean
+  middlePinching: boolean
+  index: PinchMeterFinger
+  middle: PinchMeterFinger
+  cursor: { x: number; y: number }
+  rawCursor: { x: number; y: number }
+  mode: string
 }
 
 export interface HandOpts { hand?: Handedness }
@@ -319,6 +338,41 @@ export class HandDriver {
       })
       return out
     }, { steps, t0, step: this.frameMs, startX: o.startX ?? 1000 })
+  }
+
+  /**
+   * Raw frames of an app-generated hand (`pose`, default open) whose thumb tip sits exactly `ratio` × palm length (aspect-corrected,
+   * as TEST_API §11.1) from the tip of `finger` (index = landmark 8, middle = 12). Frame k is pushed at the running clock + its `dt`.
+   * Samples the hand's state after every frame.
+   */
+  async rawPinchTrace(steps: PinchStep[], o: { finger?: 'index' | 'middle'; handedness?: Handedness; pose?: Pose; at?: Pt; frameAspect?: number } = {}): Promise<PinchTraceFrame[]> {
+    const ts: number[] = []
+    for (const s of steps) { this.clock += s.dt ?? this.frameMs; ts.push(this.clock) }
+    this.framesPushed += steps.length
+    const at = o.at ?? { x: 1000, y: 400 }
+    return this.page.evaluate(({ steps, ts, finger, handedness, pose, at, aspect }) => {
+      const hook = window.__hands
+      const base = hook.generateLandmarks({ handedness, pose, x: at.x, y: at.y })
+      const tip = finger === 'middle' ? 12 : 8
+      const L = (i: number) => base[i]!
+      const palm = Math.hypot((L(9)[0] - L(0)[0]) * aspect, L(9)[1] - L(0)[1])
+      const out: PinchTraceFrame[] = []
+      let sx = 0, sy = 0
+      steps.forEach((s, i) => {
+        sx += s.dx ?? 0; sy += s.dy ?? 0
+        const lm = base.map((p) => [p[0] + sx, p[1] + sy, p[2]] as [number, number, number])
+        // index: thumb offset sideways; middle: offset straight up (a sideways offset would pass over the index tip and engage the index latch)
+        lm[4] = tip === 12 ? [lm[tip]![0], lm[tip]![1] - s.ratio * palm, lm[tip]![2]] : [lm[tip]![0] + (s.ratio * palm) / aspect, lm[tip]![1], lm[tip]![2]]
+        hook.pushRawFrame({ t: ts[i]!, frameAspect: aspect, hands: [{ handedness, score: 0.95, landmarks: lm }] })
+        const st = hook.getState(), h = st.hands[0]
+        out.push({
+          pinching: h?.pinching ?? false, middlePinching: h?.middlePinching ?? false,
+          index: h?.pinchMeter.index as PinchTraceFrame['index'], middle: h?.pinchMeter.middle as PinchTraceFrame['middle'],
+          cursor: h?.cursor as PinchTraceFrame['cursor'], rawCursor: h?.rawCursor as PinchTraceFrame['rawCursor'], mode: st.gestureMode,
+        })
+      })
+      return out
+    }, { steps, ts, finger: o.finger ?? 'index', handedness: o.handedness ?? 'Right', pose: o.pose ?? ('open' as Pose), at, aspect: o.frameAspect ?? 4 / 3 })
   }
 
   // ---------- randomized fuzz ----------

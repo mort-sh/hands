@@ -22,6 +22,20 @@ Production build: `npm run build && npm run preview` (http://localhost:4173). Th
 | `npm run test` | Unit tests (Vitest) |
 | `npm run sync-mediapipe` | Refresh the self-hosted MediaPipe files |
 
+## Tutorial
+
+Press **?** (or **How it works** on an empty board) — the help sheet opens on a seven-step quick start, each step with a small looping illustration:
+
+1. **Add images** — drop files anywhere, paste with `⌘V` / `Ctrl+V`, or use the **+** button.
+2. **Turn on the camera** — press `C`. Tracking runs on this device; video never leaves it.
+3. **Move the cursor** — hold up an open hand, palm to the camera. The ring cursor follows; nothing changes until you pinch.
+4. **Pinch to move or pan** — touch thumb and index tips on an image to drag it, or on empty space to pan. Open your fingers to drop.
+5. **Two hands** — pinch with both hands and pull apart to zoom; pinch both on an image to scale and twist it.
+6. **Hold a pose** — hold still until the ring fills: victory fits all, thumbs-up undoes, a fist grabs the board.
+7. **Snapping** — moved and resized images snap to other images' edges, centres and equal gaps, with guide lines.
+
+**Start the interactive tour** (next to the tabs, also in the board menu and `⌘K`) then walks through every gesture and checks each one off when it sees you do it. The second tab, **Gestures & shortcuts**, is the full reference.
+
 ## Using it
 
 Add images by dropping files (or a `.hands` board file), pasting, the **+** button, or a URL. Turn the camera on from the toolbar; the first time, a short dialog explains what the camera is used for.
@@ -30,7 +44,7 @@ Add images by dropping files (or a `.hands` board file), pasting, the **+** butt
 
 | Gesture | Does |
 | --- | --- |
-| Pinch thumb + index on an image and move | Move it (open your fingers to drop) |
+| Pinch thumb + index on an image and move | Move it (open your fingers to drop — it lets go as soon as the fingertips part) |
 | Pinch on empty space and move | Pan |
 | Quick pinch | Select (on empty space: clear selection) |
 | Pinch thumb + middle finger, move up/down | Zoom in/out |
@@ -41,9 +55,11 @@ Add images by dropping files (or a `.hands` board file), pasting, the **+** butt
 | Hold thumbs-up still | Undo |
 | Hold rock (index + little finger) still | Pause / resume gestures |
 
-Poses fire after you hold them still until the ring around the cursor fills (600 ms by default). Every pose can be remapped, and hold times, pinch sensitivity, smoothing (including optional smoothing between camera frames for 30 fps cameras — off by default because it adds up to one display frame of lag), cursor speed, active area, mirroring and a dominant hand are adjustable in **Settings** (`⌘,` / `Ctrl+,`). **Gesture tour** in the board menu walks through each gesture and checks it off when it sees you do it. No webcam? **Simulate hand with mouse** (settings or `⌘K`) drives the same pipeline from the pointer.
+Poses fire after you hold them still until the ring around the cursor fills (600 ms by default). Every pose can be remapped, and hold times, pinch sensitivity and release tightness, smoothing (including optional smoothing between camera frames for 30 fps cameras — off by default because it adds up to one display frame of lag), cursor speed, active area, mirroring and a dominant hand are adjustable in **Settings** (`⌘,` / `Ctrl+,`). **Settings › Tracking** has a **live pinch meter**: the gap between your thumb tip and each fingertip (in palm lengths) with the engage and release points, so you can tune pinching to your own hand; the performance HUD shows the same ratio. No webcam? **Simulate hand with mouse** (settings or `⌘K`) drives the same pipeline from the pointer.
 
-**Mouse & keyboard**: drag empty space to select, Space-drag / middle-drag / right-drag to pan, wheel or trackpad pinch to zoom, right-click for a context menu. `⌘K` opens the command palette with every action; `?` lists all shortcuts. Highlights: `⇧C` crop, `⇧A` arrange, `⌘E` export the view as PNG, `⌘⇧E` / `⌘⇧O` export / import a board file, `` ` `` performance HUD.
+**Snapping**: while you move or resize images — with the mouse, touch or your hands — their edges and centres snap to other images' edges and centres, and to equal gaps between neighbours, with thin guide lines. Hold `⌘` / `Ctrl` while dragging to place freely; `⇧S` (or Settings › Display, or `⌘K`) turns snapping off.
+
+**Mouse & keyboard**: drag empty space to select, Space-drag / middle-drag / right-drag to pan, wheel or trackpad pinch to zoom, right-click for a context menu. `⌘K` opens the command palette with every action; `?` opens the tutorial and the full shortcut reference. Highlights: `⇧C` crop, `⇧A` arrange, `⇧S` snapping on/off, `⌘E` export the view as PNG, `⌘⇧E` / `⌘⇧O` export / import a board file, `` ` `` performance HUD.
 
 **Boards**: the board menu (top left) creates, renames, switches and deletes boards, exports/imports `.hands` files (a zip of the board plus the original images) and exports PNGs of the view, the selection or the whole board.
 

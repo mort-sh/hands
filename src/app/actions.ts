@@ -110,6 +110,7 @@ export const ACTIONS: Action[] = [
   { id: 'distribute-v', label: 'Distribute vertically', group: 'Layout', keywords: 'space evenly', run: (a) => a.editor.distribute(sel(a), 'v') },
   { id: 'match-height', label: 'Match heights', group: 'Layout', keywords: 'normalize same size', run: (a) => a.editor.normalizeSize(sel(a), 'height') },
   { id: 'match-width', label: 'Match widths', group: 'Layout', keywords: 'normalize same size', run: (a) => a.editor.normalizeSize(sel(a), 'width') },
+  { id: 'snap', label: 'Snapping on / off', keys: ['⇧', 'S'], group: 'Layout', keywords: 'smart guides align magnet snap', run: (a) => a.setSnapping(!a.hands.tuning.snap.enabled) },
   // View
   { id: 'fit', label: 'Fit all', keys: ['F'], group: 'View', keywords: 'zoom extents', run: (a) => a.editor.fitAll() },
   { id: 'zoom-selection', label: 'Zoom to selection', keys: ['⇧', 'F'], group: 'View', run: (a) => a.editor.zoomToSelection() },
@@ -122,12 +123,13 @@ export const ACTIONS: Action[] = [
   { id: 'pause', label: 'Pause / resume gestures', keys: ['P'], group: 'Hands', run: (a) => a.hands.togglePaused() },
   { id: 'camera', label: 'Camera on / off', keys: ['C'], group: 'Hands', keywords: 'webcam hand tracking', run: (a) => a.toggleCamera() },
   { id: 'settings', label: 'Hand & gesture settings…', keys: [MOD, ','], group: 'Hands', keywords: 'preferences options sensitivity remap', run: (a) => a.uiEvents.emit('open-settings', undefined) },
-  { id: 'tutorial', label: 'Gesture tutorial', group: 'Hands', keywords: 'tour coach learn help', run: (a) => a.uiEvents.emit('start-tutorial', undefined) },
+  { id: 'tutorial', label: 'Interactive gesture tour', group: 'Hands', keywords: 'tutorial coach learn help practise', run: (a) => a.uiEvents.emit('start-tutorial', undefined) },
   { id: 'simulate', label: 'Simulate hand with mouse', group: 'Hands', keywords: 'debug test fake', run: (a) => void a.setSimulate(!a.chrome.get().simulate) },
   { id: 'preview', label: 'Show / hide camera preview', group: 'Hands', keywords: 'pip video', run: (a) => a.setPreviewHidden(!a.chrome.get().previewHidden) },
   // Help
   { id: 'palette', label: 'Command palette', keys: [MOD, 'K'], group: 'Help', paletteHidden: true, run: (a) => a.uiEvents.emit('open-palette', undefined) },
   { id: 'help', label: 'Shortcuts & gestures', keys: ['?'], group: 'Help', keywords: 'keyboard cheat sheet', run: (a) => a.uiEvents.emit('toggle-help', undefined) },
+  { id: 'quick-tutorial', label: 'Tutorial — quick start', group: 'Help', keywords: 'learn how it works guide intro onboarding', run: (a) => a.uiEvents.emit('open-tutorial', undefined) },
 ];
 
 const BY_ID = new Map(ACTIONS.map((a) => [a.id, a]));
@@ -147,6 +149,11 @@ export function installKeyboard(app: App): () => void {
     if (e.defaultPrevented) return;
     const mod = e.metaKey || e.ctrlKey;
     const k = e.key;
+    // Holding ⌘ / Ctrl suspends snapping during a drag (hand gestures read it from here).
+    if (k === 'Meta' || k === 'Control') {
+      ed.snapSuspended = true;
+      return;
+    }
     // Focus still inside an overlay that is animating closed counts as the board's.
     const closing = inClosingOverlay(e.target);
     const editable = !closing && isEditable(e.target);
@@ -263,6 +270,7 @@ export function installKeyboard(app: App): () => void {
         else if (lower === 'p') id = 'pause';
         else if (lower === 'c') id = e.shiftKey ? 'crop' : 'camera';
         else if (lower === 'a' && e.shiftKey) id = 'arrange';
+        else if (lower === 's' && e.shiftKey) id = 'snap';
         break;
     }
     if (id) {
@@ -273,9 +281,11 @@ export function installKeyboard(app: App): () => void {
 
   const onKeyUp = (e: KeyboardEvent) => {
     if (e.key === ' ') app.pointer?.setSpaceHeld(false);
+    if (e.key === 'Meta' || e.key === 'Control') ed.snapSuspended = false;
   };
   const onBlur = () => {
     app.pointer?.setSpaceHeld(false);
+    ed.snapSuspended = false;
   };
 
   window.addEventListener('keydown', onKeyDown);

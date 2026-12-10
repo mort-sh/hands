@@ -16,6 +16,7 @@ import { installFocusTracking } from './focusReturn';
 import { CropBar, SelectionBar } from './SelectionBar';
 import { StatusPill } from './StatusPill';
 import { Toolbar } from './Toolbar';
+import type { HelpTab } from './dialogs';
 
 // Rarely-needed surfaces load on first use so the boot chunk stays small.
 const SettingsDialog = lazy(() => import('./SettingsDialog'));
@@ -24,6 +25,16 @@ const Coach = lazy(() => import('./Coach'));
 const PerfHud = lazy(() => import('./PerfHud'));
 const HelpSheet = lazy(() => import('./dialogs').then((m) => ({ default: m.HelpSheet })));
 const UrlDialog = lazy(() => import('./dialogs').then((m) => ({ default: m.UrlDialog })));
+
+const HELP_TAB_KEY = 'hands.helpTab';
+/** The help sheet opens on the tab last used; the Tutorial until the user picks another. */
+function readHelpTab(): HelpTab {
+  try {
+    return localStorage.getItem(HELP_TAB_KEY) === 'reference' ? 'reference' : 'tutorial';
+  } catch {
+    return 'tutorial';
+  }
+}
 
 function BoardCanvas() {
   const app = useApp();
@@ -134,13 +145,26 @@ function Chrome() {
   // Lazy surfaces mount on first open, then stay mounted (keeps their close animations).
   const [urlOpen, setUrlOpen] = useState<boolean | null>(null);
   const [helpOpen, setHelpOpen] = useState<boolean | null>(null);
+  const [helpTab, setHelpTab] = useState<HelpTab>(readHelpTab);
   const [settingsOpen, setSettingsOpen] = useState<boolean | null>(null);
   const [paletteOpen, setPaletteOpen] = useState<boolean | null>(null);
   const [coach, setCoach] = useState(false);
+  const changeHelpTab = (tab: HelpTab) => {
+    setHelpTab(tab);
+    try {
+      localStorage.setItem(HELP_TAB_KEY, tab);
+    } catch {
+      /* ignore */
+    }
+  };
 
   useEffect(() => {
     app.setToast((message, opts) => {
-      const o = { ...(opts?.action ? { action: opts.action } : {}), ...(opts?.id ? { id: opts.id } : {}) };
+      const o = {
+        ...(opts?.action ? { action: opts.action } : {}),
+        ...(opts?.secondary ? { cancel: opts.secondary } : {}),
+        ...(opts?.id ? { id: opts.id } : {}),
+      };
       if (opts?.kind === 'error') toast.error(message, o);
       else if (opts?.kind === 'success') toast.success(message, o);
       else toast(message, o);
@@ -150,10 +174,17 @@ function Chrome() {
       app.uiEvents.on('open-import-picker', () => importRef.current?.click()),
       app.uiEvents.on('open-url-dialog', () => setUrlOpen(true)),
       app.uiEvents.on('toggle-help', () => setHelpOpen((o) => !o)),
+      app.uiEvents.on('open-tutorial', () => {
+        setHelpTab('tutorial');
+        setHelpOpen(true);
+      }),
       app.uiEvents.on('request-camera', () => setConsentOpen(true)),
       app.uiEvents.on('open-settings', () => setSettingsOpen(true)),
       app.uiEvents.on('open-palette', () => setPaletteOpen((o) => !o)),
-      app.uiEvents.on('start-tutorial', () => setCoach(true)),
+      app.uiEvents.on('start-tutorial', () => {
+        setHelpOpen((o) => (o ? false : o));
+        setCoach(true);
+      }),
     ];
     return () => offs.forEach((off) => off());
   }, [app]);
@@ -177,7 +208,9 @@ function Chrome() {
         {chrome.hud ? <PerfHud onClose={() => app.setHud(false)} /> : null}
         {coach ? <Coach onClose={() => setCoach(false)} /> : null}
         {urlOpen !== null ? <UrlDialog open={urlOpen} onOpenChange={setUrlOpen} /> : null}
-        {helpOpen !== null ? <HelpSheet open={helpOpen} onOpenChange={setHelpOpen} /> : null}
+        {helpOpen !== null ? (
+          <HelpSheet open={helpOpen} onOpenChange={setHelpOpen} tab={helpTab} onTabChange={changeHelpTab} />
+        ) : null}
         {settingsOpen !== null ? <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} /> : null}
         {paletteOpen !== null ? <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} /> : null}
       </Suspense>

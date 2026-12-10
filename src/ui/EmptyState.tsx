@@ -1,8 +1,11 @@
-import { Hand, ImagePlus, Shapes } from 'lucide-react';
+import { CircleHelp, Hand, ImagePlus, Shapes } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Kbd } from '@/components/ui/kbd';
 import { MOD } from '../app/actions';
 import { useApp, useStore } from './context';
+
+const LINK =
+  'flex items-center gap-1.5 rounded-md px-2 py-1 text-sm text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-3 focus-visible:ring-ring/50';
 
 /**
  * First-run / empty-board guidance. Teaches the three ways in and never blocks the canvas: the
@@ -34,15 +37,16 @@ export function EmptyState() {
             <Shapes /> Try sample images
           </Button>
         </div>
-        {!tracker.cameraOn && tracker.source === 'camera' ? (
-          <button
-            type="button"
-            onClick={() => app.toggleCamera()}
-            className="flex items-center gap-1.5 rounded-md px-2 py-1 text-sm text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
-          >
-            <Hand className="size-4" /> Or steer it with your hands
+        <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1">
+          {!tracker.cameraOn && tracker.source === 'camera' ? (
+            <button type="button" onClick={() => app.toggleCamera()} className={LINK}>
+              <Hand className="size-4" /> Or steer it with your hands
+            </button>
+          ) : null}
+          <button type="button" data-testid="empty-how-it-works" onClick={() => app.uiEvents.emit('open-tutorial', undefined)} className={LINK}>
+            <CircleHelp className="size-4" /> How it works
           </button>
-        ) : null}
+        </div>
       </div>
     </div>
   );

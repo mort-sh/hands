@@ -7,7 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Slider } from '@/components/ui/slider';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { actionById } from '../app/actions';
+import { actionById, MOD } from '../app/actions';
 import type { CameraQuality } from '../tracking/cameraTracker';
 import {
   ACTION_POSES,
@@ -23,6 +23,7 @@ import {
 import type { TrackerState } from '../tracking/hands';
 import { useApp, useStore } from './context';
 import { ScrollFade } from './ScrollFade';
+import { PinchMeter } from './PinchMeter';
 
 type SettingsTab = 'gestures' | 'tracking' | 'camera' | 'display';
 
@@ -31,7 +32,7 @@ const TAB_TEXT: Record<SettingsTab, { title: string; description: string }> = {
   gestures: { title: 'Gesture settings', description: 'What held poses do, and how long to hold them.' },
   tracking: { title: 'Tracking settings', description: 'Pinch sensitivity, smoothing and how your hand maps to the screen.' },
   camera: { title: 'Camera settings', description: 'Which camera to use, its quality and the preview.' },
-  display: { title: 'Display settings', description: 'Performance readout and motion.' },
+  display: { title: 'Display settings', description: 'Snapping, performance readout and motion.' },
 };
 
 const POSE_TEXT: Record<ActionPose, { name: string; how: string }> = {
@@ -114,7 +115,8 @@ export default function SettingsDialog({ open, onOpenChange }: { open: boolean; 
     setT(cloneTuning(app.hands.tuning));
   };
   const reset = () => {
-    app.hands.setTuning(cloneTuning(DEFAULT_TUNING));
+    // "Reset gestures & tracking" leaves the Display tab's snapping choice alone.
+    app.hands.setTuning({ ...cloneTuning(DEFAULT_TUNING), snap: { ...app.hands.tuning.snap } });
     setT(cloneTuning(app.hands.tuning));
   };
 
@@ -208,14 +210,28 @@ export default function SettingsDialog({ open, onOpenChange }: { open: boolean; 
               <SliderRow
                 id="setting-pinch"
                 label="Pinch sensitivity"
-                hint="Higher grabs with fingers further apart. Release always needs a slightly wider gap, so grabs don’t flicker."
+                hint="When a pinch starts. Lower needs the fingertips really touching; higher grabs with a small gap."
                 value={t.pinch.enter}
-                min={0.2}
-                max={0.45}
+                min={0.12}
+                max={0.4}
                 step={0.01}
                 format={(v) => v.toFixed(2)}
-                onChange={(v) => update({ pinch: { enter: v, exit: v + 0.13 } })}
+                onChange={(v) => update({ pinch: { enter: v, exit: Math.round((v + 0.1) * 100) / 100 } })}
               />
+              <SliderRow
+                id="setting-pinch-release"
+                label="Release tightness"
+                hint="How far your fingertips must part from where they touched before the pinch lets go. Lower releases sooner."
+                value={t.pinch.release}
+                min={0.03}
+                max={0.15}
+                step={0.01}
+                format={(v) => v.toFixed(2)}
+                onChange={(v) => update({ pinch: { release: v } })}
+              />
+              <div className="py-2.5">
+                <PinchMeter />
+              </div>
               <SliderRow
                 id="setting-smoothing"
                 label="Steadiness"
@@ -364,7 +380,14 @@ export default function SettingsDialog({ open, onOpenChange }: { open: boolean; 
             </TabsContent>
 
             <TabsContent value="display" className="divide-y divide-border">
-              <Row label="Performance HUD" hint="Tracking fps, inference time, end-to-end latency and render fps." htmlFor="setting-hud">
+              <Row
+                label="Snapping"
+                hint={`Moved and resized images snap to other images’ edges, centres and equal gaps, with guide lines. Hold ${MOD} while dragging to place freely. Shortcut ⇧S.`}
+                htmlFor="setting-snap"
+              >
+                <Switch id="setting-snap" data-testid="setting-snap" checked={t.snap.enabled} onCheckedChange={(v) => update({ snap: { enabled: v } })} />
+              </Row>
+              <Row label="Performance HUD" hint="Tracking fps, inference time, end-to-end latency, pinch ratio and render fps." htmlFor="setting-hud">
                 <Switch id="setting-hud" data-testid="setting-hud" checked={chrome.hud} onCheckedChange={(v) => app.setHud(v)} />
               </Row>
               <p className="pt-3 text-xs leading-relaxed text-muted-foreground">

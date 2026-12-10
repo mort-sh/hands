@@ -35,7 +35,13 @@ export interface AppError {
 
 export type ToastFn = (
   message: string,
-  opts?: { kind?: 'info' | 'error' | 'success'; action?: { label: string; onClick: () => void }; id?: string },
+  opts?: {
+    kind?: 'info' | 'error' | 'success';
+    action?: { label: string; onClick: () => void };
+    /** Second (quieter) button. */
+    secondary?: { label: string; onClick: () => void };
+    id?: string;
+  },
 ) => void;
 
 type UiEvents = {
@@ -43,6 +49,8 @@ type UiEvents = {
   'open-import-picker': void;
   'open-url-dialog': void;
   'toggle-help': void;
+  /** Opens the help sheet on its Tutorial tab. */
+  'open-tutorial': void;
   'request-camera': void;
   'open-settings': void;
   'open-palette': void;
@@ -153,6 +161,14 @@ export class App {
   constructor(readonly config: AppConfig) {
     this.ingest = new Ingest(this.editor, this.images, this.persistence);
     this.hands = new HandsController(this.editor, this.overlay, config.source, this.perf);
+    // The editor reads the persisted snap settings in place (setTuning merges into this object).
+    this.editor.snapSettings = this.hands.tuning.snap;
+    if (this.hands.pinchMigration === 'custom') {
+      this.toast(
+        `Pinch detection is tighter now: it releases as soon as your fingers part. Your custom pinch sensitivity (${this.hands.tuning.pinch.enter.toFixed(2)}) was kept — Settings › Tracking has a live meter to retune it.`,
+        { kind: 'info', id: 'pinch-migrated' },
+      );
+    }
     const q = new URLSearchParams(location.search);
     this.hands.camera.preferCpu = q.get('delegate') === 'cpu';
     let software: boolean | null = null;
@@ -379,6 +395,7 @@ export class App {
         kind: 'info',
         id: 'tour-offer',
         action: { label: 'Start tour', onClick: () => this.uiEvents.emit('start-tutorial', undefined) },
+        secondary: { label: 'Tutorial', onClick: () => this.uiEvents.emit('open-tutorial', undefined) },
       });
     }
     await this.hands.startCamera();
@@ -389,6 +406,16 @@ export class App {
     if (this.hands.state.get().cameraOn) this.hands.stopCamera();
     else if (App.hasCameraConsent()) void this.enableCamera();
     else this.uiEvents.emit('request-camera', undefined);
+  }
+
+  /** Snapping on/off (hotkey ⇧S, palette, settings); persisted with the tuning. */
+  setSnapping(on: boolean, announce = true): void {
+    this.hands.setTuning({ snap: { enabled: on } });
+    this.editor.overlayVersion++;
+    if (!announce) return;
+    const label = on ? 'Snapping on' : 'Snapping off';
+    this.toast(label, { kind: 'info', id: 'snap-toggle' });
+    this.announce(label);
   }
 
   // ── pose actions ──────────────────────────────────────────────────────

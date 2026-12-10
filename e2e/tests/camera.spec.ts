@@ -14,7 +14,7 @@ import { recordMetric } from '../lib/metrics'
 import { addAt, layoutOf, seedThree } from '../lib/scene'
 import { mouseDrag } from '../lib/input'
 import { sampleState } from '../lib/state'
-import { TID } from '../lib/testids'
+import { TID, TOAST } from '../lib/testids'
 import type { App } from '../lib/fixtures'
 import type { Page } from '@playwright/test'
 import type { TrackerStatus } from '../lib/types'
@@ -155,6 +155,23 @@ test.describe('real camera: hand present', () => {
     if (await page.getByTestId(TID.consent).isVisible().catch(() => false)) await page.getByTestId(TID.consentAccept).click()
     await waitStatus(app, 'tracking')
     expect((await app.state()).tracker.cameraOn).toBe(true)
+  })
+
+  test('first camera-on toast offers "Start tour" and "Tutorial"; Tutorial opens the help sheet on the Tutorial tab (TEST_API §11.4) @hand', { tag: '@hand' }, async ({ app, page }) => {
+    await app.open()
+    await waitStatus(app, 'tracking')
+    const btn = page.getByTestId(TID.camera)
+    await btn.click()
+    await expect.poll(async () => (await app.state()).tracker.cameraOn, { timeout: 15_000 }).toBe(false)
+    await page.evaluate(() => { localStorage.removeItem('hands.toured'); localStorage.setItem('hands.helpTab', 'reference') })
+    await btn.click()
+    if (await page.getByTestId(TID.consent).isVisible().catch(() => false)) await page.getByTestId(TID.consentAccept).click()
+    const toast = page.locator(TOAST).filter({ hasText: /Hand control is on/ })
+    await expect(toast.first()).toBeVisible()
+    await expect(toast.first().getByRole('button', { name: 'Start tour' })).toBeVisible()
+    await toast.first().getByRole('button', { name: 'Tutorial' }).click()
+    await expect(page.getByTestId(TID.helpSheet)).toBeVisible()
+    await expect(page.getByTestId('help-tab-tutorial')).toHaveAttribute('aria-selected', 'true')
   })
 
   test('pausing gestures reports paused status while hands stay tracked @hand', { tag: '@hand' }, async ({ app, page }) => {

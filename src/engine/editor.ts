@@ -2,7 +2,8 @@ import { Board, cropPatch, type Item, type ItemData, newId, visibleSource } from
 import { Camera, CameraMotion, type CameraState, fitCamera, type Insets } from './camera';
 import { History } from './history';
 import { findFreeSpot, packShelf, type Size } from './layout';
-import { boxAabb, clamp, type Rect, type Vec2 } from './math';
+import { boxAabb, clamp, type Rect, unionRect, type Vec2 } from './math';
+import { type AxisBox, createAxisBox, rectToAxisBox, SnapGuides, type SnapSettings, Snapper, type SnapSource } from './snap';
 import { Emitter, Store } from './store';
 
 /** Assigns a patch to an item, deleting keys whose patch value is `undefined` (e.g. `crop`). */
@@ -104,6 +105,12 @@ export class Editor {
   dataVersion = 0;
   /** Current time source for camera motion; overridable for tests. */
   now: () => number = () => performance.now();
+  /** Smart-guide settings; the app replaces this with the persisted `tuning.snap` object. */
+  snapSettings: SnapSettings = { enabled: true, thresholdPx: 6, handThresholdPx: 10, spacing: true };
+  /** ⌘ / Ctrl held: snapping is suspended while it is (pointer events and the keyboard write this). */
+  snapSuspended = false;
+  /** Snap guides currently drawn (written by the active transform session). */
+  readonly snapGuides = new SnapGuides();
 
   private uiQueued = false;
   private uiKey = '';
@@ -718,6 +725,14 @@ export class ItemTransformSession {
   private s0 = new Float64Array(8);
   private r0 = new Float64Array(8);
   private items: Item[] = [];
+  private readonly snapper = new Snapper();
+  private snapSource: SnapSource | null = null;
+  /** Union AABB of the items at the last (re)base, and the live one (snap). */
+  private readonly box0: AxisBox = createAxisBox();
+  private readonly box: AxisBox = createAxisBox();
+  private readonly rect: Rect = { x: 0, y: 0, width: 0, height: 0 };
+  private readonly tmp: Rect = { x: 0, y: 0, width: 0, height: 0 };
+  private readonly view: Rect = { x: 0, y: 0, width: 0, height: 0 };
 
   constructor(private readonly editor: Editor) {}
 
@@ -725,16 +740,20 @@ export class ItemTransformSession {
     return this.items.length > 0;
   }
 
-  /** Captures the current transforms of `ids` (unlocked ones only). Touches them in the open transaction. */
-  start(ids: readonly string[]): void {
+  /**
+   * Captures the current transforms of `ids` (unlocked ones only). Touches them in the open
+   * transaction. With `snap`, other visible items are gathered as smart-guide candidates.
+   */
+  start(ids: readonly string[], snap: SnapSource | null = null): void {
+    const ed = this.editor;
     this.items.length = 0;
     this.ids = [];
     for (const id of ids) {
-      const it = this.editor.board.get(id);
+      const it = ed.board.get(id);
       if (!it || it.locked) continue;
       this.items.push(it);
       this.ids.push(id);
-      this.editor.touchItem(id);
+      ed.touchItem(id);
     }
     const n = this.items.length;
     if (this.x0.length < n) {
@@ -744,7 +763,18 @@ export class ItemTransformSession {
       this.s0 = new Float64Array(cap);
       this.r0 = new Float64Array(cap);
     }
+    this.snapSource = snap;
     this.rebase();
+    if (snap && n) {
+      const cam = ed.camera;
+      const v = this.view;
+      v.x = cam.x;
+      v.y = cam.y;
+      v.width = ed.viewport.width / cam.zoom;
+      v.height = ed.viewport.height / cam.zoom;
+      const moving = new Set(this.items);
+      this.snapper.gather(ed.board.order(), (it) => moving.has(it) || ed.board.isSelected(it.id), v, this.box0);
+    }
   }
 
   /** Re-captures the current transforms as the new start (mode switch mid-gesture). */
@@ -756,6 +786,7 @@ export class ItemTransformSession {
       this.s0[i] = it.scale;
       this.r0[i] = it.rotation;
     }
+    if (this.items.length) rectToAxisBox(this.liveBounds(), this.box0);
   }
 
   restore(): void {
@@ -766,6 +797,7 @@ export class ItemTransformSession {
       it.scale = this.s0[i]!;
       it.rotation = this.r0[i]!;
     }
+    this.clearGuides();
     this.editor.board.touch();
   }
 
@@ -775,14 +807,71 @@ export class ItemTransformSession {
       it.x = this.x0[i]! + dx;
       it.y = this.y0[i]! + dy;
     }
+    const thr = this.snapThreshold();
+    if (thr > 0) {
+      const b = this.box;
+      b.lo[0] = this.box0.lo[0]! + dx;
+      b.hi[0] = this.box0.hi[0]! + dx;
+      b.lo[1] = this.box0.lo[1]! + dy;
+      b.hi[1] = this.box0.hi[1]! + dy;
+      this.snapTranslation(thr);
+    } else this.clearGuides();
     this.editor.board.touch();
   }
 
   /**
    * Similarity about a moving pivot: a point at world `p0` maps to `p1`, everything scales by `s`
-   * and rotates by `r` around it.
+   * and rotates by `r` around it. With snapping, the result is then translated so the moving box
+   * meets the nearest guide (rotation and scale are never changed by snapping).
    */
   similarity(p0x: number, p0y: number, p1x: number, p1y: number, s: number, r: number): void {
+    this.applySimilarity(p0x, p0y, p1x, p1y, s, r);
+    const thr = this.snapThreshold();
+    if (thr > 0) {
+      rectToAxisBox(this.liveBounds(), this.box);
+      this.snapTranslation(thr);
+    } else this.clearGuides();
+    this.editor.board.touch();
+  }
+
+  /** Rotates about a fixed world pivot (rotate handle). Never snaps. */
+  rotateAbout(px: number, py: number, r: number): void {
+    this.applySimilarity(px, py, px, py, 1, r);
+    this.clearGuides();
+    this.editor.board.touch();
+  }
+
+  /**
+   * Scales about a fixed world pivot (corner-handle drag). With snapping, the box edge farther from
+   * the pivot snaps to the nearest candidate line on either axis (aspect stays locked).
+   */
+  scaleAbout(px: number, py: number, s: number, minScale = 0): void {
+    const thr = this.snapThreshold();
+    const z = this.editor.camera.zoom;
+    const k = thr > 0 ? this.snapper.solveScale(px, py, this.box0, s, minScale, z, thr) : s;
+    this.applySimilarity(px, py, px, py, k, 0);
+    if (thr > 0) {
+      const b = this.box;
+      for (let a = 0; a < 2; a++) {
+        const P = a === 0 ? px : py;
+        b.lo[a] = P + (this.box0.lo[a]! - P) * k;
+        b.hi[a] = P + (this.box0.hi[a]! - P) * k;
+      }
+      this.snapper.buildGuides(b, z, this.editor.snapGuides, false);
+      this.editor.overlayVersion++;
+    } else this.clearGuides();
+    this.editor.board.touch();
+  }
+
+  end(): void {
+    this.items.length = 0;
+    this.ids = [];
+    this.snapSource = null;
+    this.snapper.reset();
+    this.clearGuides();
+  }
+
+  private applySimilarity(p0x: number, p0y: number, p1x: number, p1y: number, s: number, r: number): void {
     const c = Math.cos(r);
     const sn = Math.sin(r);
     for (let i = 0; i < this.items.length; i++) {
@@ -794,16 +883,53 @@ export class ItemTransformSession {
       it.scale = clamp(this.s0[i]! * s, 0.005, 400);
       it.rotation = this.r0[i]! + r;
     }
-    this.editor.board.touch();
   }
 
-  /** Scales about a fixed world pivot (handle drag). */
-  scaleAbout(px: number, py: number, s: number): void {
-    this.similarity(px, py, px, py, s, 0);
+  /** Active snap threshold in screen px; 0 when snapping is off, suspended or not requested. */
+  private snapThreshold(): number {
+    const src = this.snapSource;
+    if (!src || !this.items.length) return 0;
+    const st = this.editor.snapSettings;
+    if (!st.enabled || this.editor.snapSuspended) {
+      this.snapper.reset();
+      return 0;
+    }
+    return src === 'hand' ? st.handThresholdPx : st.thresholdPx;
   }
 
-  end(): void {
-    this.items.length = 0;
-    this.ids = [];
+  /** Snaps `this.box` (raw) per axis, moves the items by the offset and writes the guides. */
+  private snapTranslation(thr: number): void {
+    const ed = this.editor;
+    const z = ed.camera.zoom;
+    const sp = ed.snapSettings.spacing;
+    const b = this.box;
+    const ox = this.snapper.solveAxis(0, b, z, thr, sp);
+    const oy = this.snapper.solveAxis(1, b, z, thr, sp);
+    if (ox !== 0 || oy !== 0) {
+      for (let i = 0; i < this.items.length; i++) {
+        const it = this.items[i]!;
+        it.x += ox;
+        it.y += oy;
+      }
+      b.lo[0] += ox;
+      b.hi[0] += ox;
+      b.lo[1] += oy;
+      b.hi[1] += oy;
+    }
+    this.snapper.buildGuides(b, z, ed.snapGuides, true);
+    ed.overlayVersion++;
+  }
+
+  private clearGuides(): void {
+    const g = this.editor.snapGuides;
+    if (g.count === 0) return;
+    g.count = 0;
+    this.editor.overlayVersion++;
+  }
+
+  /** Union world AABB of the session's items (current transforms). */
+  private liveBounds(): Rect {
+    for (let i = 0; i < this.items.length; i++) unionRect(this.rect, boxAabb(this.items[i]!, this.tmp), i === 0);
+    return this.rect;
   }
 }
