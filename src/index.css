@@ -1,0 +1,156 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-heading: var(--font-sans);
+  --font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --color-island: var(--island);
+  --color-hairline: var(--hairline);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+}
+
+/* One dark slate world; the accent (periwinkle) is reserved for selection, focus and active state. */
+:root {
+  color-scheme: dark;
+  --background: oklch(0.155 0.008 265);
+  --foreground: oklch(0.95 0.006 265);
+  --card: oklch(0.2 0.01 265);
+  --card-foreground: var(--foreground);
+  --popover: oklch(0.205 0.011 265);
+  --popover-foreground: var(--foreground);
+  --primary: oklch(0.79 0.105 262);
+  --primary-foreground: oklch(0.2 0.03 265);
+  --secondary: oklch(0.26 0.012 265);
+  --secondary-foreground: var(--foreground);
+  --muted: oklch(0.26 0.012 265);
+  --muted-foreground: oklch(0.78 0.012 265);
+  --accent: oklch(0.29 0.014 265);
+  --accent-foreground: var(--foreground);
+  --destructive: oklch(0.72 0.16 25);
+  --success: oklch(0.78 0.13 160);
+  --warning: oklch(0.82 0.13 80);
+  --border: oklch(1 0 0 / 9%);
+  --input: oklch(1 0 0 / 13%);
+  --ring: oklch(0.79 0.105 262);
+  --island: oklch(0.195 0.01 265 / 0.9);
+  --hairline: oklch(1 0 0 / 8%);
+  --radius: 0.55rem;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    font-feature-settings: 'tnum' 0;
+    -webkit-tap-highlight-color: transparent;
+  }
+  ::selection {
+    background: oklch(0.79 0.105 262 / 0.35);
+    color: var(--foreground);
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  input {
+    caret-color: var(--primary);
+  }
+}
+
+@layer components {
+  /* Floating chrome islands: quiet glass over the board, solid where blur is unsupported. */
+  .island {
+    background: oklch(0.2 0.01 265 / 0.96);
+    border: 1px solid var(--hairline);
+    border-radius: calc(var(--radius) * 1.4);
+    box-shadow:
+      0 1px 0 0 oklch(1 0 0 / 4%) inset,
+      0 8px 24px -8px oklch(0 0 0 / 55%),
+      0 2px 6px -2px oklch(0 0 0 / 35%);
+  }
+  @supports (backdrop-filter: blur(1px)) {
+    .island {
+      background: var(--island);
+      backdrop-filter: blur(16px) saturate(1.2);
+    }
+  }
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ScrollFade: fade the edge where more content is clipped (see src/ui/ScrollFade.tsx). */
+.scroll-fade {
+  --fade-top: 0px;
+  --fade-bottom: 0px;
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent 100%);
+}
+.scroll-fade[data-more-above='true'] {
+  --fade-top: 20px;
+}
+.scroll-fade[data-more-below='true'] {
+  --fade-bottom: 28px;
+}
+
+/*
+ * Focus rings only for keyboard users: after a pointer interaction, a control that regains focus
+ * programmatically (menu trigger, dialog opener) must not keep a ring. Text fields keep theirs.
+ */
+html[data-modality='pointer'] :focus-visible:not(input, textarea, select, [contenteditable='true']) {
+  --tw-ring-color: transparent !important;
+  outline-color: transparent !important;
+}
+html[data-modality='pointer'] :is([data-slot='button']:not([data-variant='outline']), [data-slot='tabs-trigger']):focus-visible {
+  border-color: transparent !important;
+}
+/* The fade would also mask the keyboard focus ring; while focused the ring marks the region. */
+.scroll-fade:focus-visible {
+  mask-image: none;
+}

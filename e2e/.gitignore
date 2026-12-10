@@ -1,0 +1,15 @@
+node_modules/
+test-results/
+playwright-report/
+blob-report/
+.tmp-verify/
+.snapshot/
+.tmp-truth/
+metrics/
+failure-traces/
+failure-traces-camera/
+failure-traces-m2/
+assets/source-hand.jpg
+assets/*.mjpeg
+assets/*.y4m
+screenshots/16-camera-preview-skeleton.png
