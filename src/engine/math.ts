@@ -14,6 +14,13 @@ export const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo
 export const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
 export const dist = (ax: number, ay: number, bx: number, by: number): number => Math.hypot(bx - ax, by - ay);
 
+/** Point-to-rect distance (0 inside); rect as left, top, right, bottom. */
+export function rectDist(x: number, y: number, l: number, t: number, r: number, b: number): number {
+  const dx = x < l ? l - x : x > r ? x - r : 0;
+  const dy = y < t ? t - y : y > b ? y - b : 0;
+  return dx === 0 ? dy : dy === 0 ? dx : Math.hypot(dx, dy);
+}
+
 /** Wraps an angle to (-π, π]. */
 export function wrapAngle(a: number): number {
   const twoPi = Math.PI * 2;

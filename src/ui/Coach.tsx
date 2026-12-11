@@ -43,6 +43,18 @@ const STEPS: Step[] = [
     onEvent: (e) => e.type === 'tap',
   },
   {
+    id: 'ui',
+    title: 'Press a button',
+    body: 'Point at the Fit button in the toolbar at the bottom and pinch: buttons, menus and sliders all work with your hand.',
+    onEvent: (e) => e.type === 'ui-click',
+  },
+  {
+    id: 'radial',
+    title: 'Hold for the menu',
+    body: 'Pinch on the board and hold still until a ring of actions opens. Move up onto Fit, hold still until it fills, then let go.',
+    onEvent: (e) => e.type === 'radial',
+  },
+  {
     id: 'zoom1',
     title: 'Zoom with one hand',
     body: 'Pinch thumb and middle finger, then move up to zoom in or down to zoom out.',

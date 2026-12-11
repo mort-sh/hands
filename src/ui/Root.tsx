@@ -14,6 +14,8 @@ import { EmptyState } from './EmptyState';
 import { ErrorBoundary } from './ErrorBoundary';
 import { installFocusTracking } from './focusReturn';
 import { CropBar, SelectionBar } from './SelectionBar';
+import { RadialMenu } from './RadialMenu';
+import { SelectModeChip } from './SelectModeChip';
 import { StatusPill } from './StatusPill';
 import { Toolbar } from './Toolbar';
 import type { HelpTab } from './dialogs';
@@ -163,7 +165,8 @@ function Chrome() {
       const o = {
         ...(opts?.action ? { action: opts.action } : {}),
         ...(opts?.secondary ? { cancel: opts.secondary } : {}),
-        ...(opts?.id ? { id: opts.id } : {}),
+        // Toasts with an id are addressable in the DOM: data-testid="toast-<id>" (§12.14).
+        ...(opts?.id ? { id: opts.id, testId: `toast-${opts.id}` } : {}),
       };
       if (opts?.kind === 'error') toast.error(message, o);
       else if (opts?.kind === 'success') toast.success(message, o);
@@ -202,6 +205,8 @@ function Chrome() {
       <EmptyState />
       <Toolbar />
       <BoardContextMenu />
+      <SelectModeChip />
+      <RadialMenu />
       {/* In an error there is no video: the status pill explains it and offers Retry. */}
       {tracker.cameraOn && tracker.status !== 'error' && !chrome.previewHidden ? <CameraPreview onHide={() => app.setPreviewHidden(true)} /> : null}
       <Suspense fallback={null}>

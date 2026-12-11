@@ -1,6 +1,7 @@
 import { Board, cropPatch, type Item, type ItemData, newId, visibleSource } from './board';
+import { type DockTarget, DragDock } from './dock';
 import { Camera, CameraMotion, type CameraState, fitCamera, type Insets } from './camera';
-import { History } from './history';
+import { History, type HistoryEntry } from './history';
 import { findFreeSpot, packShelf, type Size } from './layout';
 import { boxAabb, clamp, type Rect, unionRect, type Vec2 } from './math';
 import { type AxisBox, createAxisBox, rectToAxisBox, SnapGuides, type SnapSettings, Snapper, type SnapSource } from './snap';
@@ -21,7 +22,11 @@ export type GestureMode =
   | 'move'
   | 'oneHandZoom'
   | 'twoHandCanvas'
-  | 'twoHandItems';
+  | 'twoHandItems'
+  | 'radial'
+  | 'scrub'
+  | 'marquee'
+  | 'crop';
 
 export interface UiState {
   itemCount: number;
@@ -39,6 +44,8 @@ export interface UiState {
   ready: boolean;
   /** Item in crop mode, or null. */
   cropId: string | null;
+  /** Select mode (§12.6): taps toggle items, drags on empty canvas draw an additive marquee. */
+  selectMode: boolean;
 }
 
 export interface NewImage {
@@ -63,6 +70,10 @@ type EditorEvents = {
   data: void;
   /** History applied (undo/redo) with its label. */
   history: { kind: 'undo' | 'redo'; label: string };
+  /** A move was released on an armed dock target (§12.9.1). */
+  dock: { target: DockTarget; count: number };
+  /** Another input took over (§12.3.1): the hand's regrab window closes. */
+  interrupt: undefined;
 };
 
 /**
@@ -89,10 +100,19 @@ export class Editor {
     gestureMode: 'idle',
     ready: false,
     cropId: null,
+    selectMode: false,
   });
 
+  private pointerOn = false;
   /** A pointer (mouse/touch/pen) drag is in progress: hand gestures must not start. */
-  pointerActive = false;
+  get pointerActive(): boolean {
+    return this.pointerOn;
+  }
+  /** Starting a pointer drag of any kind is another input taking over (§12.3.1). */
+  set pointerActive(on: boolean) {
+    if (on && !this.pointerOn) this.interruptHands();
+    this.pointerOn = on;
+  }
   /** Item currently in crop mode (pointer edits its crop), or null. */
   cropId: string | null = null;
   /** A hand gesture is in progress: pointer drags must not start. */
@@ -101,10 +121,36 @@ export class Editor {
   gestureMode: GestureMode = 'idle';
   /** Bumped on overlay-only changes (hover, marquee, handles) to trigger a redraw. */
   overlayVersion = 0;
+  /** Bumped when only hand cursors changed (redraws the hand layer, not the board). */
+  handsVersion = 0;
+  /** A modal dialog is open: no canvas hand gesture may start (written by the hand UI). */
+  chromeModal = false;
+  /** The running item drag (move / resize / two-hand), for `getState().drag`; null when none. */
+  drag: ItemTransformSession | null = null;
+  /** Select mode (§12.6); change it with `setSelectMode`. */
+  selectMode = false;
+  /**
+   * Hand marquee (§12.6): world-space corners, drawn by the renderer while `handMarqueeOn`. Mutated
+   * in place (no per-frame allocation).
+   */
+  readonly handMarquee = { x0: 0, y0: 0, x1: 0, y1: 0 };
+  handMarqueeOn = false;
+  /** Edge auto-pan velocity of the running drag, screen px/s (camera direction); 0 when none. */
+  readonly autoPan = { vx: 0, vy: 0 };
+  /** Drag dock (§12.9.1) shared by hand and pointer moves. */
+  readonly dock = new DragDock();
+  /**
+   * Another input took over: a real pointer press / wheel / key, a board load, a hand press on
+   * the chrome. Closes the hand's regrab window (§12.3.1) synchronously.
+   */
+  interruptHands(): void {
+    this.events.emit('interrupt', undefined);
+  }
+
   /** Bumped whenever persisted item data changes. */
   dataVersion = 0;
   /** Current time source for camera motion; overridable for tests. */
-  now: () => number = () => performance.now();
+  now: () => number = () => (this.motion.manual ? this.motion.manualNow : performance.now());
   /** Smart-guide settings; the app replaces this with the persisted `tuning.snap` object. */
   snapSettings: SnapSettings = { enabled: true, thresholdPx: 6, handThresholdPx: 10, spacing: true };
   /** ⌘ / Ctrl held: snapping is suspended while it is (pointer events and the keyboard write this). */
@@ -161,7 +207,7 @@ export class Editor {
   flushUi(): void {
     const b = this.board;
     const h = this.history;
-    const key = `${b.structureVersion}|${h.version}|${this.paused}|${this.gestureMode}|${this.dataVersion}|${this.cropId}`;
+    const key = `${b.structureVersion}|${h.version}|${this.paused}|${this.gestureMode}|${this.dataVersion}|${this.cropId}|${this.selectMode}`;
     if (key === this.uiKey) return;
     this.uiKey = key;
     let locked = b.selection.length > 0;
@@ -183,6 +229,7 @@ export class Editor {
       paused: this.paused,
       gestureMode: this.gestureMode,
       cropId: this.cropId,
+      selectMode: this.selectMode,
     });
   }
 
@@ -197,6 +244,41 @@ export class Editor {
     if (mode === this.gestureMode) return;
     this.gestureMode = mode;
     this.notify();
+  }
+
+  /**
+   * A move released on an armed dock target: the move is cancelled (the pre-drag layout, whatever
+   * the open step recorded) and the target's action runs as its own undo step.
+   */
+  dockDrop(target: DockTarget, ids: readonly string[]): void {
+    if (this.history.inTransaction) this.cancelTransaction();
+    if (target === 'delete') this.deleteItems(ids);
+    else if (target === 'duplicate') this.duplicate(ids);
+    else this.reorder(ids, 'back');
+    this.events.emit('dock', { target, count: ids.length });
+  }
+
+  /** Enters / leaves select mode (§12.6). Leaving keeps the selection. */
+  setSelectMode(on: boolean): void {
+    if (on === this.selectMode) return;
+    this.selectMode = on;
+    if (!on) this.handMarqueeOn = false;
+    this.overlayVersion++;
+    this.notify();
+  }
+
+  /** Ids of the items whose world AABB lies fully inside the world rect (x0,y0)–(x1,y1). */
+  itemsInRect(x0: number, y0: number, x1: number, y1: number): string[] {
+    const lx = Math.min(x0, x1);
+    const hx = Math.max(x0, x1);
+    const ly = Math.min(y0, y1);
+    const hy = Math.max(y0, y1);
+    const out: string[] = [];
+    for (const it of this.board.order()) {
+      const r = boxAabb(it, this.tmpRect);
+      if (r.x >= lx && r.y >= ly && r.x + r.width <= hx && r.y + r.height <= hy) out.push(it.id);
+    }
+    return out;
   }
 
   // ── transactions ───────────────────────────────────────────────────────
@@ -222,6 +304,16 @@ export class Editor {
       this.board.touch();
       this.notify();
     }
+  }
+
+  /**
+   * Re-opens the step `entry` recorded (still on top of the undo stack) so the next commit merges
+   * into it — a drag resumed after a short release stays one undo step.
+   */
+  reopenTransaction(entry: HistoryEntry): boolean {
+    if (!this.history.reopen(entry)) return false;
+    this.notify();
+    return true;
   }
 
   cancelTransaction(): void {
@@ -256,6 +348,7 @@ export class Editor {
   /** Replaces the board contents (no history). */
   load(items: readonly ItemData[], camera?: CameraState): void {
     this.history.clear();
+    this.interruptHands();
     this.board.clearAll();
     for (const it of items) this.board.put(it);
     if (camera) this.camera.set(camera.x, camera.y, camera.zoom);
@@ -714,9 +807,16 @@ function sameList(a: readonly string[], b: readonly string[]): boolean {
   return true;
 }
 
+export type DragKind = 'move' | 'resize' | 'twoHand';
+
 /**
  * Captures start transforms of a set of items so a continuous gesture can apply absolute
  * translate / similarity transforms relative to the start without accumulating error.
+ *
+ * Grab invariant (docs/TEST_API.md §12.3): the session keeps the UNSNAPPED transform; snapping is
+ * applied on top (a translation `snapOx/snapOy`, or a snapped scale for resize). Re-basing for a
+ * mode switch uses the unsnapped transform, never the rendered one, so snap offsets cannot
+ * accumulate across mode switches or resumed drags.
  */
 export class ItemTransformSession {
   ids: string[] = [];
@@ -727,12 +827,36 @@ export class ItemTransformSession {
   private items: Item[] = [];
   private readonly snapper = new Snapper();
   private snapSource: SnapSource | null = null;
-  /** Union AABB of the items at the last (re)base, and the live one (snap). */
+  /** Unsnapped union AABB of the items at the last (re)base, and the live one (snap). */
   private readonly box0: AxisBox = createAxisBox();
   private readonly box: AxisBox = createAxisBox();
   private readonly rect: Rect = { x: 0, y: 0, width: 0, height: 0 };
   private readonly tmp: Rect = { x: 0, y: 0, width: 0, height: 0 };
   private readonly view: Rect = { x: 0, y: 0, width: 0, height: 0 };
+
+  // ── drag report (getState().drag) ──
+  source: SnapSource = 'pointer';
+  kind: DragKind = 'move';
+  /** World point under the drag cursor when the drag (re)started, and now (set by the controller). */
+  grabWX = 0;
+  grabWY = 0;
+  curWX = 0;
+  curWY = 0;
+  /** Unsnapped transform since the grab: translation (world), scale factor, rotation. */
+  udx = 0;
+  udy = 0;
+  us = 1;
+  ur = 0;
+  /** Rendered − unsnapped translation (world); 0 on an axis without an active snap. */
+  snapOx = 0;
+  snapOy = 0;
+  /** Resize: displacement of the far edges caused by the snapped scale, per axis (world). */
+  resizeOx = 0;
+  resizeOy = 0;
+  /** Times this drag was resumed after a short release (regrab). */
+  resumed = 0;
+  /** Kept alive across a short release (regrab window): base and snap state are retained. */
+  suspended = false;
 
   constructor(private readonly editor: Editor) {}
 
@@ -743,8 +867,9 @@ export class ItemTransformSession {
   /**
    * Captures the current transforms of `ids` (unlocked ones only). Touches them in the open
    * transaction. With `snap`, other visible items are gathered as smart-guide candidates.
+   * `kind` makes it the editor's reported drag (`getState().drag`); null for the rotate handle.
    */
-  start(ids: readonly string[], snap: SnapSource | null = null): void {
+  start(ids: readonly string[], snap: SnapSource | null = null, kind: DragKind | null = 'move', source: SnapSource = snap ?? 'pointer'): void {
     const ed = this.editor;
     this.items.length = 0;
     this.ids = [];
@@ -764,6 +889,12 @@ export class ItemTransformSession {
       this.r0 = new Float64Array(cap);
     }
     this.snapSource = snap;
+    this.source = source;
+    this.kind = kind ?? 'move';
+    this.resumed = 0;
+    this.suspended = false;
+    this.snapOx = this.snapOy = 0;
+    this.resizeOx = this.resizeOy = 0;
     this.rebase();
     if (snap && n) {
       const cam = ed.camera;
@@ -775,20 +906,38 @@ export class ItemTransformSession {
       const moving = new Set(this.items);
       this.snapper.gather(ed.board.order(), (it) => moving.has(it) || ed.board.isSelected(it.id), v, this.box0);
     }
+    if (kind && n) ed.drag = this;
+    else if (ed.drag === this) ed.drag = null;
   }
 
-  /** Re-captures the current transforms as the new start (mode switch mid-gesture). */
+  /**
+   * Re-captures the UNSNAPPED current transforms as the new start (mode switch mid-gesture). The
+   * snap offset is kept, so the next solve finds the same sticky target: rendered positions are
+   * continuous and nothing is baked in.
+   */
   rebase(): void {
+    const ox = this.snapOx;
+    const oy = this.snapOy;
     for (let i = 0; i < this.items.length; i++) {
       const it = this.items[i]!;
-      this.x0[i] = it.x;
-      this.y0[i] = it.y;
+      this.x0[i] = it.x - ox;
+      this.y0[i] = it.y - oy;
       this.s0[i] = it.scale;
       this.r0[i] = it.rotation;
     }
-    if (this.items.length) rectToAxisBox(this.liveBounds(), this.box0);
+    if (this.items.length) {
+      rectToAxisBox(this.liveBounds(), this.box0);
+      this.box0.lo[0] -= ox;
+      this.box0.hi[0] -= ox;
+      this.box0.lo[1] -= oy;
+      this.box0.hi[1] -= oy;
+    }
+    this.udx = this.udy = 0;
+    this.us = 1;
+    this.ur = 0;
   }
 
+  /** Puts every item back to its transform at the last (re)base (taps, still presses). */
   restore(): void {
     for (let i = 0; i < this.items.length; i++) {
       const it = this.items[i]!;
@@ -797,11 +946,14 @@ export class ItemTransformSession {
       it.scale = this.s0[i]!;
       it.rotation = this.r0[i]!;
     }
+    this.snapOx = this.snapOy = 0;
     this.clearGuides();
     this.editor.board.touch();
   }
 
   translate(dx: number, dy: number): void {
+    this.udx = dx;
+    this.udy = dy;
     for (let i = 0; i < this.items.length; i++) {
       const it = this.items[i]!;
       it.x = this.x0[i]! + dx;
@@ -815,7 +967,7 @@ export class ItemTransformSession {
       b.lo[1] = this.box0.lo[1]! + dy;
       b.hi[1] = this.box0.hi[1]! + dy;
       this.snapTranslation(thr);
-    } else this.clearGuides();
+    } else this.noSnap();
     this.editor.board.touch();
   }
 
@@ -826,30 +978,39 @@ export class ItemTransformSession {
    */
   similarity(p0x: number, p0y: number, p1x: number, p1y: number, s: number, r: number): void {
     this.applySimilarity(p0x, p0y, p1x, p1y, s, r);
+    this.udx = p1x - p0x;
+    this.udy = p1y - p0y;
+    this.us = s;
+    this.ur = r;
     const thr = this.snapThreshold();
     if (thr > 0) {
       rectToAxisBox(this.liveBounds(), this.box);
       this.snapTranslation(thr);
-    } else this.clearGuides();
+    } else this.noSnap();
     this.editor.board.touch();
   }
 
   /** Rotates about a fixed world pivot (rotate handle). Never snaps. */
   rotateAbout(px: number, py: number, r: number): void {
     this.applySimilarity(px, py, px, py, 1, r);
-    this.clearGuides();
+    this.ur = r;
+    this.noSnap();
     this.editor.board.touch();
   }
 
   /**
    * Scales about a fixed world pivot (corner-handle drag). With snapping, the box edge farther from
-   * the pivot snaps to the nearest candidate line on either axis (aspect stays locked).
+   * the pivot snaps to the nearest candidate line on either axis (aspect stays locked); the snap
+   * never moves either far edge more than the release distance (Snapper.solveScale).
    */
   scaleAbout(px: number, py: number, s: number, minScale = 0): void {
     const thr = this.snapThreshold();
     const z = this.editor.camera.zoom;
     const k = thr > 0 ? this.snapper.solveScale(px, py, this.box0, s, minScale, z, thr) : s;
     this.applySimilarity(px, py, px, py, k, 0);
+    this.us = s;
+    this.resizeOx = (k - s) * signedFarArm(this.box0, 0, px);
+    this.resizeOy = (k - s) * signedFarArm(this.box0, 1, py);
     if (thr > 0) {
       const b = this.box;
       for (let a = 0; a < 2; a++) {
@@ -863,12 +1024,40 @@ export class ItemTransformSession {
     this.editor.board.touch();
   }
 
+  /**
+   * Short release in the middle of a drag: the step is committed by the caller, but base, grab and
+   * snap state stay so `resume()` continues the SAME drag (docs/TEST_API.md §12.3 regrab).
+   */
+  suspend(): void {
+    this.suspended = true;
+    this.clearGuides();
+    if (this.editor.drag === this) this.editor.drag = null;
+  }
+
+  /**
+   * Continues a suspended drag. Touches the items again in the (re-opened) transaction; false if an
+   * item disappeared or got locked meanwhile.
+   */
+  resume(): boolean {
+    const ed = this.editor;
+    for (const it of this.items) if (ed.board.get(it.id) !== it || it.locked) return false;
+    for (const id of this.ids) ed.touchItem(id);
+    this.suspended = false;
+    this.resumed++;
+    ed.drag = this;
+    return true;
+  }
+
   end(): void {
     this.items.length = 0;
     this.ids = [];
     this.snapSource = null;
+    this.suspended = false;
     this.snapper.reset();
+    this.snapOx = this.snapOy = 0;
+    this.resizeOx = this.resizeOy = 0;
     this.clearGuides();
+    if (this.editor.drag === this) this.editor.drag = null;
   }
 
   private applySimilarity(p0x: number, p0y: number, p1x: number, p1y: number, s: number, r: number): void {
@@ -890,7 +1079,7 @@ export class ItemTransformSession {
     const src = this.snapSource;
     if (!src || !this.items.length) return 0;
     const st = this.editor.snapSettings;
-    if (!st.enabled || this.editor.snapSuspended) {
+    if (!st.enabled || this.editor.snapSuspended || this.editor.dock.over) {
       this.snapper.reset();
       return 0;
     }
@@ -905,6 +1094,8 @@ export class ItemTransformSession {
     const b = this.box;
     const ox = this.snapper.solveAxis(0, b, z, thr, sp);
     const oy = this.snapper.solveAxis(1, b, z, thr, sp);
+    this.snapOx = ox;
+    this.snapOy = oy;
     if (ox !== 0 || oy !== 0) {
       for (let i = 0; i < this.items.length; i++) {
         const it = this.items[i]!;
@@ -920,6 +1111,11 @@ export class ItemTransformSession {
     ed.overlayVersion++;
   }
 
+  private noSnap(): void {
+    this.snapOx = this.snapOy = 0;
+    this.clearGuides();
+  }
+
   private clearGuides(): void {
     const g = this.editor.snapGuides;
     if (g.count === 0) return;
@@ -932,4 +1128,11 @@ export class ItemTransformSession {
     for (let i = 0; i < this.items.length; i++) unionRect(this.rect, boxAabb(this.items[i]!, this.tmp), i === 0);
     return this.rect;
   }
+}
+
+/** Signed distance from pivot coordinate `p` to the far edge of `box` on axis `a` (world). */
+function signedFarArm(box: AxisBox, a: number, p: number): number {
+  const lo = box.lo[a]! - p;
+  const hi = box.hi[a]! - p;
+  return Math.abs(lo) >= Math.abs(hi) ? lo : hi;
 }

@@ -6,6 +6,7 @@ import { dropFiles, tabKey } from '../lib/input'
 import { byId, layoutOf, screenCentre, seedThree } from '../lib/scene'
 import { getHandles } from '../lib/state'
 import { TID, TOAST } from '../lib/testids'
+import { walkTour } from '../lib/tour'
 import type { App } from '../lib/fixtures'
 import type { Page } from '@playwright/test'
 
@@ -209,26 +210,17 @@ test.describe('empty state is pointer-transparent', () => {
 test.describe('gesture tour with the hand continuously in view', () => {
   test('all steps advance on their own', async ({ app, page }) => {
     test.setTimeout(120_000)
-    await app.open(); await app.exactCursor()
+    await app.open({ hand: 'default' }); await app.exactCursor() // §12.13 tour: ui + radial steps need the product hand defaults
     const ids = await seedThree(app)
     await page.evaluate(() => window.__hands.select([]))
     await page.getByTestId('board-menu').click(); await page.getByTestId('menu-tutorial').click()
     await expect(page.getByTestId('coach')).toBeVisible()
     const h = app.newDriver({ realtime: true })
-    const step = page.getByTestId('coach-step')
-    const expectStep = (s: string) => expect(step).toHaveAttribute('data-step', s, { timeout: 10_000 })
-    const free = { x: 1000, y: 650 }
-    await h.move(free, { ms: 0 }); await h.idle(600)               // show — the hand never leaves from here on
-    await expectStep('hover'); await h.move(ids.pos.a, { ms: 100 }); await h.idle(700)
-    await expectStep('move'); await h.pinchDrag(ids.pos.a, { x: ids.pos.a.x + 60, y: ids.pos.a.y }, { ms: 300 }); await h.idle(700)
-    await expectStep('pan'); await h.pinchDrag(free, { x: 900, y: 650 }, { ms: 300 }); await h.idle(700)
-    await expectStep('tap'); await h.tap(free); await h.idle(700)
-    await expectStep('zoom1'); await h.move(free, { ms: 100 }); await h.holdPose('middlePinch', 100); await h.dragTo({ x: free.x, y: 560 }, { ms: 300 }); await h.release(); await h.idle(700)
-    await expectStep('zoom2')
-    await h.twoHand({ center: { x: 1000, y: 600 }, spread: [150, 300], ms: 400 })   // second (Left) hand joins, then goes away
-    await h.dropHand('Left', 2); await h.idle(700)
-    await expectStep('pose'); await h.move({ x: 1000, y: 600 }, { ms: 100 }); await h.holdPose('victory', 800); await h.holdPose('open', 100); await h.idle(700)
-    await expectStep('finished')
+    const fitBtn = await (async () => { const r = (await page.getByTestId('btn-fit').boundingBox())!; return { x: r.x + r.width / 2, y: r.y + r.height / 2 } })()
+    // the Right hand never leaves from the first step on (only the second hand goes away after zoom2)
+    const seen = await walkTour(page, { h, ids, free: { x: 1000, y: 650 }, fitBtn, continuous: true }, () => h.idle(700))
+    expect(seen.slice(0, 5)).toEqual(['show', 'hover', 'move', 'pan', 'tap']); expect(seen.slice(-3)).toEqual(['zoom1', 'zoom2', 'pose'])
+    await expect(page.getByTestId('coach-step')).toHaveAttribute('data-step', 'finished')
     expect((await app.state()).hands.length, 'the Right hand was in view the whole time').toBe(1)
   })
 })
@@ -281,7 +273,13 @@ test.describe('scrollable dialog bodies', () => {
     await r.focus(); await page.keyboard.press('PageDown')
     await expect.poll(() => r.evaluate((e) => e.scrollTop)).toBeGreaterThan(0)
     await page.keyboard.press('Escape'); await page.setViewportSize({ width: 1920, height: 1080 }); await page.keyboard.press('?'); await page.getByTestId('help-tab-reference').click()
-    await expect(page.getByTestId(TID.helpSheet).locator('[role=region].scroll-fade')).not.toHaveAttribute('tabindex', '0')
+    const big = page.getByTestId(TID.helpSheet).locator('[role=region].scroll-fade')
+    await expect(big).toBeVisible(); await page.waitForTimeout(300)
+    // (the reference grew: it may still overflow at 1920×1080 — the tab stop must track the overflow either way)
+    const state = await big.evaluate((e) => ({ over: e.scrollHeight > e.clientHeight, tab: e.getAttribute('tabindex') }))
+    expect(state.tab === '0', `tab stop iff overflowing (${JSON.stringify(state)})`).toBe(state.over)
+    await page.setViewportSize({ width: 1920, height: 2600 }); await page.waitForTimeout(400)
+    expect(await big.evaluate((e) => ({ over: e.scrollHeight > e.clientHeight, tab: e.getAttribute('tabindex') })), 'a tall viewport: no overflow, no tab stop').toEqual({ over: false, tab: null })
   })
 })
 

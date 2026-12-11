@@ -26,6 +26,7 @@ function Slider({
   return (
     <SliderPrimitive.Root
       data-slot="slider"
+      data-hand-target=""
       defaultValue={defaultValue}
       value={value}
       min={min}

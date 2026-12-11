@@ -6,6 +6,7 @@ import type { Handedness } from './landmarks';
 import { HandPipeline } from './pipeline';
 import { generateLandmarks, type SyntheticHand, type SyntheticPose } from './synthetic';
 import { cloneTuning, DEFAULT_TUNING, type Tuning } from './tuning';
+import { legacyTiming } from './legacyTiming';
 
 const FRAME = 16;
 
@@ -17,7 +18,7 @@ let events: GestureEvent[];
 let t: number;
 
 beforeEach(() => {
-  tuning = cloneTuning(DEFAULT_TUNING);
+  tuning = legacyTiming(cloneTuning(DEFAULT_TUNING));
   tuning.smoothing.enabled = false;
   editor = new Editor();
   editor.setViewport(1000, 800);
@@ -320,14 +321,21 @@ describe('two hands', () => {
     expect(editor.history.undoLabel).toBe('Add image');
   });
 
-  it('a second pinch on empty canvas transforms the current selection', () => {
+  it('two pinches on empty canvas zoom the board even with a selection; a second pinch on an item transforms it', () => {
     const id = addItem(500, 400);
     editor.select([id]);
+    editor.camera.set(0, 0, 1);
     frame(R('pinch', 100, 100));
     frame(R('pinch', 100, 100), L('pinch', 300, 100));
-    expect(gestures.mode).toBe('twoHandItems');
+    expect(gestures.mode).toBe('twoHandCanvas');
     hold(3, R('pinch', 100, 100), L('pinch', 500, 100));
-    expect(item(id).scale).toBeCloseTo(2, 3);
+    expect(item(id).scale).toBe(1);
+    expect(editor.camera.zoom).toBeCloseTo(2, 3);
+    release(R('open', 100, 100), L('open', 500, 100));
+    editor.camera.set(0, 0, 1);
+    frame(R('pinch', 100, 100));
+    frame(R('pinch', 100, 100), L('pinch', 500, 400));
+    expect(gestures.mode).toBe('twoHandItems');
   });
 
   it('twoHandItems → move when one hand releases, rebased on the remaining hand', () => {

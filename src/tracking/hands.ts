@@ -1,15 +1,26 @@
-import type { Editor } from '../engine/editor';
+import type { DockTarget } from '../engine/dock';
+import type { Editor, GestureMode } from '../engine/editor';
+import { RadialMenu } from '../engine/radial';
 import type { PerfStats } from '../engine/perf';
 import type { OverlaySource } from '../engine/renderer';
 import { Emitter, Store } from '../engine/store';
 import { CameraTracker, type FrameDriver, type TrackerError } from './cameraTracker';
 import type { DetectorKind } from './detector';
 import type { Delegate } from './landmarker';
-import { LANDMARK_FLOATS, type Handedness, type RawHandInput } from './landmarks';
+import { LANDMARK_FLOATS, type Handedness, type Pose, type RawHandInput } from './landmarks';
 import { GestureEngine, type GestureEvent } from './gestures';
-import { HandPipeline } from './pipeline';
+import { type CursorState, type HandTrack, HandPipeline } from './pipeline';
 import { generateLandmarks, type MappingContext, type SyntheticHand } from './synthetic';
-import { cloneTuning, DEFAULT_TUNING, type DeepPartial, mergeTuning, type Tuning } from './tuning';
+import {
+  ACTION_POSES,
+  type ActionPose,
+  cloneTuning,
+  DEFAULT_TUNING,
+  type DeepPartial,
+  mergeTuning,
+  type PoseAction,
+  type Tuning,
+} from './tuning';
 
 export type TrackerStatus =
   | 'idle'
@@ -79,8 +90,16 @@ function loadTuning(): { tuning: Tuning; migration: PinchMigration } {
           migration = 'custom';
         }
       }
+      // Saved tunings hold every field: an active area equal to the old default (0.1–0.9) was never
+      // chosen, so it gets the new default (the whole hand stays in frame at the screen edges).
+      const area = saved.activeArea;
+      let areaMigrated = false;
+      if (area && area.x0 === 0.1 && area.y0 === 0.1 && area.x1 === 0.9 && area.y1 === 0.9) {
+        delete saved.activeArea;
+        areaMigrated = true;
+      }
       mergeTuning(t, saved);
-      if (migration !== 'none') localStorage.setItem(TUNING_KEY, JSON.stringify(t));
+      if (migration !== 'none' || areaMigrated) localStorage.setItem(TUNING_KEY, JSON.stringify(t));
     }
   } catch {
     /* corrupt or blocked storage → defaults */
@@ -100,6 +119,8 @@ export class HandsController {
   readonly ctx: MappingContext & { tuning: Tuning };
   readonly pipeline: HandPipeline;
   readonly gestures: GestureEngine;
+  /** Radial menu (§12.4): hand hold, pointer hold and the keyboard all drive this one instance. */
+  readonly radial: RadialMenu;
   readonly camera: CameraTracker;
   readonly state: Store<TrackerState>;
   source: InputSource;
@@ -126,6 +147,13 @@ export class HandsController {
   private upsampleBlocked: 'software rendering' | 'display slowed' | null = null;
   /** Software WebGL check (set by the app; no GL context is created in here). */
   softwareRendering: () => boolean = () => false;
+  /**
+   * The DOM side of hand input (app/handUi.ts): runs after the latches and before the gesture
+   * engine on every frame, marking which hands are over / captured by the chrome.
+   */
+  ui: HandUiPort | null = null;
+  /** Label of a pose action for the cursor hint (set by the app from the action registry). */
+  actionLabel: (action: PoseAction) => string = (a) => a;
 
   constructor(
     private readonly editor: Editor,
@@ -140,6 +168,13 @@ export class HandsController {
     this.pipeline = new HandPipeline(this.ctx);
     this.gestures = new GestureEngine(editor, this.tuning);
     this.gestures.onEvent = (e) => this.events.emit('gesture', e);
+    this.radial = new RadialMenu(editor, this.tuning);
+    this.radial.onCommand = (id, context) => this.events.emit('gesture', { type: 'radial', id, context });
+    this.learned = { press: readLearned(LEARNED_PRESS_KEY), menu: readLearned(LEARNED_MENU_KEY) };
+    this.events.on('gesture', (e) => {
+      if (e.type === 'ui-click' && !this.learned.press) this.learn('press');
+    });
+    this.gestures.radial = this.radial;
     this.camera = new CameraTracker();
     this.source = source;
     this.overlay.hands = this.pipeline.tracks;
@@ -167,6 +202,96 @@ export class HandsController {
     for (let i = 0; i < 4; i++) {
       this.rawPool.push({ handedness: 'Right', score: 1, landmarks: new Float32Array(LANDMARK_FLOATS) });
     }
+  }
+
+  /**
+   * First-use hints (§12.8): "Pinch to press" while aiming at a control until the first hand click,
+   * and "Pinch & hold for menu" once per session after 2 s idle on the board until the radial has
+   * been opened by hand. Both are remembered across sessions once learned.
+   */
+  readonly learned: { press: boolean; menu: boolean };
+  private idleT0 = -1;
+  private menuHintEnd = -1;
+  private menuHintDone = false;
+
+  private learn(what: 'press' | 'menu'): void {
+    this.learned[what] = true;
+    try {
+      localStorage.setItem(what === 'press' ? LEARNED_PRESS_KEY : LEARNED_MENU_KEY, '1');
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** Cursor state + hint of every hand for the hand layer (docs/TEST_API.md §12.8). */
+  private updateCursors(t: number): void {
+    const g = this.gestures;
+    const paused = this.editor.paused;
+    const hints = this.tuning.handUi.hints;
+    if (!this.learned.menu && this.radial.isOpen && this.radial.source === 'hand') this.learn('menu');
+    let idle = false;
+    let busy = false;
+    for (const tr of this.pipeline.tracks) {
+      if (!tr.active) continue;
+      const role = g.roleOf(tr);
+      const holding = tr.posePending !== null && !tr.poseFired && tr.poseProgress > 0;
+      let st: CursorState;
+      if (paused) st = 'paused';
+      else if (!tr.present) st = 'lost';
+      else if (tr.uiCaptured) st = 'pressed';
+      else if (tr.radialRing && (role === 'move' || role === 'pan' || role === 'marquee')) st = 'hold';
+      else if (role) st = role;
+      else if (holding) st = 'hold';
+      else if (tr.overChrome) st = tr.uiTarget ? 'target' : 'chrome';
+      else st = tr.hoverItemId ? 'item' : 'idle';
+      tr.cursorState = st;
+      // What a canvas-gesture cursor targets outside the hand UI (which writes chrome targets): a
+      // dock target under a move, the highlighted chip under a marking hand (§12.8).
+      const overDock = st === 'move' && this.editor.dock.over;
+      if (st === 'move' || st === 'radial') {
+        tr.snapOn = false;
+        const r = this.radial;
+        if (overDock && this.editor.dock.hoverRect(SNAP)) tr.setSnap(SNAP.l, SNAP.t, SNAP.r, SNAP.b);
+        else if (st === 'radial' && r.isOpen && r.phase === 'marking' && r.chipRect(r.highlighted, SNAP))
+          tr.setSnap(SNAP.l, SNAP.t, SNAP.r, SNAP.b, r.centreX, r.centreY);
+      }
+      if ((st === 'idle' || st === 'item') && !tr.index.engaged) idle = true;
+      else busy = true;
+      let hint: string | null = null;
+      if (hints && !paused) {
+        if (st === 'hold' && tr.radialRing) hint = 'Menu';
+        else if (st === 'hold' && tr.posePending) {
+          const pose = tr.posePending;
+          const action = isActionPose(pose) ? this.tuning.poseActions[pose] : 'none';
+          hint = action === 'grab-pan' ? 'Grab' : action === 'none' ? null : this.actionLabel(action);
+        } else if (overDock) {
+          // Over the dock: the armed action, else nothing (never "Move" over a drop target).
+          const d = this.editor.dock.store.get();
+          hint = d.armed && d.hover ? DOCK_HINT[d.hover] : null;
+        } else if (role && tr === g.primary && t - g.modeT < HINT_MS) hint = ROLE_HINT[g.mode] ?? null;
+        else if (this.editor.selectMode && (st === 'idle' || st === 'item')) hint = 'Select';
+        else if (st === 'target' && !this.learned.press) hint = 'Pinch to press';
+        else if (st === 'idle' || st === 'item') hint = this.menuHint(t);
+      }
+      tr.hint = hint;
+    }
+    // The idle clock runs while every hand rests on the board (no gesture, no chrome, no radial).
+    if (!idle || busy || this.radial.isOpen) this.idleT0 = -1;
+    else if (this.idleT0 < 0) this.idleT0 = t;
+    if (this.menuHintEnd >= 0 && (t >= this.menuHintEnd || busy || this.radial.isOpen)) {
+      this.menuHintEnd = -1;
+      this.menuHintDone = true;
+    }
+  }
+
+  /** "Pinch & hold for menu": after 2 s idle, shown for 4 s, once per session (§12.8). */
+  private menuHint(t: number): string | null {
+    if (this.learned.menu || this.menuHintDone || !this.tuning.radial.enabled || this.idleT0 < 0) return null;
+    if (this.menuHintEnd < 0) {
+      if (t - this.idleT0 < MENU_HINT_IDLE_MS) return null;
+      this.menuHintEnd = t + MENU_HINT_SHOW_MS;
+    }
+    return 'Pinch & hold for menu';
   }
 
   // ── frames ───────────────────────────────────────────────────────────
@@ -245,8 +370,10 @@ export class HandsController {
         console.info('[hands] display slowed down while smoothing between camera frames; smoothing turned off');
       }
     } else this.slowSince = -1;
-    this.gestures.update(Math.max(now, this.pipeline.lastT), this.pipeline.tracks);
-    this.overlay.version++;
+    const t = Math.max(now, this.pipeline.lastT);
+    this.gestures.update(t, this.pipeline.tracks);
+    this.updateCursors(t);
+    this.editor.handsVersion++;
   }
 
   /**
@@ -258,8 +385,10 @@ export class HandsController {
     this.ctx.viewportWidth = vp.width;
     this.ctx.viewportHeight = vp.height;
     this.pipeline.process(t, hands, aspect);
+    this.ui?.update(t, this.pipeline.tracks);
     this.gestures.update(t, this.pipeline.tracks);
-    this.overlay.version++;
+    this.updateCursors(t);
+    this.editor.handsVersion++;
     this.perf.applied(captureAt);
     let n = 0;
     for (const tr of this.pipeline.tracks) if (tr.active && tr.present) n++;
@@ -339,7 +468,8 @@ export class HandsController {
     this.source = source;
     this.lastSynthT = -1;
     this.lastHandCount = 0;
-    this.overlay.version++;
+    this.ui?.reset();
+    this.editor.handsVersion++;
     this.refresh();
   }
 
@@ -352,7 +482,9 @@ export class HandsController {
       this.editor.setGestureMode(this.pipeline.activeCount() ? 'hover' : 'idle');
       this.gestures.mode = this.editor.gestureMode;
     }
-    this.overlay.version++;
+    this.ui?.reset();
+    this.updateCursors(this.pipeline.lastT);
+    this.editor.handsVersion++;
     this.editor.notify();
     this.refresh();
   }
@@ -374,7 +506,8 @@ export class HandsController {
     this.pipeline.clear();
     this.gestures.update(this.pipeline.lastT < 0 ? 0 : this.pipeline.lastT, this.pipeline.tracks);
     this.lastHandCount = 0;
-    this.overlay.version++;
+    this.ui?.reset();
+    this.editor.handsVersion++;
     this.state.patch({ cameraOn: false });
     this.refresh();
   }
@@ -386,7 +519,8 @@ export class HandsController {
       this.pipeline.clear();
       this.gestures.update(this.pipeline.lastT < 0 ? 0 : this.pipeline.lastT, this.pipeline.tracks);
       this.lastHandCount = 0;
-      this.overlay.version++;
+      this.ui?.reset();
+      this.editor.handsVersion++;
     }
     this.state.patch({ hidden });
     this.refresh();
@@ -440,3 +574,40 @@ export class HandsController {
     this.camera.dispose();
   }
 }
+
+/** The DOM side of hand input (implemented in app/handUi.ts). */
+export interface HandUiPort {
+  /** Called on every hand frame after the latches, before the gesture engine. */
+  update(t: number, tracks: readonly HandTrack[]): void;
+  /** Drops any press / hover (tracks cleared, source switched, paused). */
+  reset(): void;
+}
+
+/** How long a gesture's name shows under the cursor after it starts, ms. */
+const HINT_MS = 800;
+/** First-use menu hint: idle time before it shows, and how long it stays (frame time, ms). */
+const MENU_HINT_IDLE_MS = 2000;
+const MENU_HINT_SHOW_MS = 4000;
+const LEARNED_PRESS_KEY = 'hands.learned.press';
+const LEARNED_MENU_KEY = 'hands.learned.menu';
+function readLearned(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+const ROLE_HINT: Partial<Record<GestureMode, string>> = {
+  move: 'Move',
+  pan: 'Pan',
+  oneHandZoom: 'Zoom',
+  twoHandCanvas: 'Zoom',
+  twoHandItems: 'Scale & rotate',
+  marquee: 'Select',
+  crop: 'Crop',
+};
+/** Hint over an ARMED dock target: what letting go will do (§12.8, §12.9.1). */
+const DOCK_HINT: Record<DockTarget, string> = { delete: 'Delete', duplicate: 'Duplicate', back: 'To back' };
+/** Scratch rect for `hoverRect` / `chipRect` (no allocation per frame). */
+const SNAP = { l: 0, t: 0, r: 0, b: 0 };
+const isActionPose = (p: Pose): p is ActionPose => (ACTION_POSES as readonly string[]).includes(p);

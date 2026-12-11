@@ -309,8 +309,11 @@ export class Snapper {
 
   /**
    * Resize snap: uniform scale `s` about pivot (px, py) applied to the start box `box0`. Per axis the
-   * edge farther from the pivot moves; returns the scale that puts the nearest one on a candidate
-   * line (or `s` unchanged).
+   * edge farther from the pivot moves; returns the scale that puts one of them on a candidate line
+   * (or `s` unchanged). With the aspect locked, changing the scale moves BOTH far edges, so a
+   * candidate is scored by the larger of the two displacements it causes — the box never moves more
+   * than the threshold away from the pointer on either axis (an elongated image used to slide up to
+   * aspect × threshold along its long axis).
    */
   solveScale(px: number, py: number, box0: AxisBox, s: number, minScale: number, zoom: number, thresholdPx: number): number {
     let best = Number.POSITIVE_INFINITY;
@@ -319,6 +322,7 @@ export class Snapper {
     const stickyOn = !Number.isNaN(sticky);
     const tol = 1e-9 * (1 + Math.abs(sticky));
     let stickyDist = Number.POSITIVE_INFINITY;
+    const maxArm = Math.max(farArm(box0, 0, px), farArm(box0, 1, py));
     for (let a = 0; a < 2; a++) {
       const P = a === 0 ? px : py;
       const l0 = box0.lo[a]!;
@@ -326,7 +330,6 @@ export class Snapper {
       const e0 = Math.abs(l0 - P) >= Math.abs(h0 - P) ? l0 : h0;
       const arm = e0 - P;
       if (Math.abs(arm) < 1e-9) continue;
-      const e = P + arm * s;
       const lo = this.lo[a]!;
       const hi = this.hi[a]!;
       for (let i = 0; i < this.n; i++) {
@@ -334,7 +337,7 @@ export class Snapper {
           const v = li === 0 ? lo[i]! : li === 1 ? (lo[i]! + hi[i]!) / 2 : hi[i]!;
           const st = (v - P) / arm;
           if (st < minScale) continue;
-          const d = Math.abs(v - e);
+          const d = Math.abs(st - s) * maxArm;
           if (d < best) {
             best = d;
             bestS = st;
@@ -402,4 +405,9 @@ export class Snapper {
       }
     }
   }
+}
+
+/** Distance from the pivot coordinate `p` to the box edge farther from it on axis `a` (world). */
+export function farArm(box: AxisBox, a: number, p: number): number {
+  return Math.max(Math.abs(box.lo[a]! - p), Math.abs(box.hi[a]! - p));
 }

@@ -55,7 +55,7 @@ test.describe('M2 pose gestures (hold-to-confirm)', () => {
     const moved = layoutOf((await app.state()).items)
     await holdFrames(app, 'thumbsUp', 20)
     expect(layoutOf((await app.state()).items)).not.toEqual(moved)
-    await expect(page.locator(TOAST).filter({ hasText: /undo.*thumb/i }).first()).toBeVisible()
+    await expect(page.getByTestId('toast-pose-action').filter({ hasText: /undo.*thumb/i })).toBeVisible()
   })
 
   test('rock toggles pause, including resuming while paused', async ({ app }) => {
@@ -115,7 +115,7 @@ test.describe('M2 pose gestures (hold-to-confirm)', () => {
     await page.evaluate((id) => window.__hands.select([id]), ids.a)
     await holdFrames(app, 'point', 20)
     expect((await app.state()).items).toHaveLength(4)
-    const toast = page.locator(TOAST).filter({ hasText: /duplicate/i }).first()
+    const toast = page.getByTestId('toast-pose-action').filter({ hasText: /duplicate/i })
     await expect(toast).toBeVisible()
     await toast.getByRole('button', { name: /undo/i }).click()
     expect((await app.state()).items).toHaveLength(3)

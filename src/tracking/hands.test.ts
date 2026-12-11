@@ -40,6 +40,7 @@ describe('camera results after the session ended', () => {
   });
 
   it('a stopped camera ends an in-flight pinch gesture and commits it', () => {
+    hands.setTuning({ pinch: { minTrackMs: 0 } });
     const pinch = { ...hand, landmarks: generateLandmarks({ handedness: 'Right', pose: 'pinch', x: 500, y: 400 }, hands.ctx) };
     hands.onCameraFrame(0, [pinch], 4 / 3, 0);
     hands.onCameraFrame(16, [{ ...pinch, landmarks: generateLandmarks({ handedness: 'Right', pose: 'pinch', x: 560, y: 400 }, hands.ctx) }], 4 / 3, 0);
@@ -90,7 +91,7 @@ describe('pinch v2 migration of saved tunings', () => {
     localStorage.setItem('hands.tuning', JSON.stringify({ pinch: { enter: 0.32, exit: 0.45, releaseMs: 60 }, cursorSpeed: 1.5 }));
     const h = make();
     expect(h.pinchMigration).toBe('defaults');
-    expect(h.tuning.pinch).toEqual({ enter: 0.22, exit: 0.32, release: 0.07, releaseMs: 15 });
+    expect(h.tuning.pinch).toEqual({ enter: 0.22, exit: 0.32, release: 0.07, releaseMs: 15, minTrackMs: 100 });
     expect(h.tuning.cursorSpeed).toBe(1.5);
     expect(saved().pinch.release).toBe(0.07);
     expect(make().pinchMigration).toBe('none');
@@ -100,7 +101,7 @@ describe('pinch v2 migration of saved tunings', () => {
     localStorage.setItem('hands.tuning', JSON.stringify({ pinch: { enter: 0.38, exit: 0.51, releaseMs: 60 } }));
     const h = make();
     expect(h.pinchMigration).toBe('custom');
-    expect(h.tuning.pinch).toEqual({ enter: 0.38, exit: 0.51, release: 0.07, releaseMs: 15 });
+    expect(h.tuning.pinch).toEqual({ enter: 0.38, exit: 0.51, release: 0.07, releaseMs: 15, minTrackMs: 100 });
     expect(make().pinchMigration).toBe('none');
   });
 

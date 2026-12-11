@@ -14,7 +14,7 @@ set -euo pipefail
 
 E2E_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="$(cd "$E2E_DIR/.." && pwd)"
-SNAP="$E2E_DIR/.snapshot/app"
+SNAP="${E2E_SNAP_DIR:-$E2E_DIR/.snapshot/app}" # E2E_SNAP_DIR=.snapshot/baseline serves the A/B baseline build
 PORT="${E2E_PORT:-4174}"
 cmd="${1:-serve}"
 

@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 import { makeRawHand, rawFrame, type RawHandOptions } from './raw-hand'
-import type { Handedness, HandSpec, PinchMeterFinger, Pose, RawFrame, SyntheticFrame } from './types'
+import type { AppState, Camera, Handedness, HandSpec, PinchMeterFinger, Pose, RawFrame, SyntheticFrame } from './types'
 
 export interface Pt { x: number; y: number }
 export type Easing = 'linear' | 'smooth'
@@ -47,6 +47,12 @@ export interface PinchTraceFrame {
   rawCursor: { x: number; y: number }
   mode: string
 }
+/** A non-frame step for playStates(): things that happen between two hand frames (wheel zoom, camera set, manual-clock motion). */
+export type StepOp =
+  | { op: 'wheel'; at: Pt; deltaY: number; ctrlKey?: boolean }
+  | { op: 'camera'; camera: Partial<Camera> }
+  | { op: 'advance'; ms: number }
+export type Step = SyntheticFrame | StepOp
 
 export interface HandOpts { hand?: Handedness }
 export interface MoveOpts extends HandOpts { ms?: number; easing?: Easing; size?: number; rotation?: number }
@@ -373,6 +379,132 @@ export class HandDriver {
       })
       return out
     }, { steps, ts, finger: o.finger ?? 'index', handedness: o.handedness ?? 'Right', pose: o.pose ?? ('open' as Pose), at, aspect: o.frameAspect ?? 4 / 3 })
+  }
+
+  /**
+   * Like rawPinchTrace (index finger, one hand) but returns the whole `getState()` after every frame. For §12 tests that need items /
+   * handUi / aim next to the pinch meter (steady pinch, aim point, jump compensation).
+   */
+  async rawPinchStates(steps: PinchStep[], o: { handedness?: Handedness; at?: Pt; frameAspect?: number } = {}): Promise<AppState[]> {
+    const ts: number[] = []
+    for (const s of steps) { this.clock += s.dt ?? this.frameMs; ts.push(this.clock) }
+    this.framesPushed += steps.length
+    const at = o.at ?? { x: 1000, y: 400 }
+    return this.page.evaluate(({ steps, ts, handedness, at, aspect }) => {
+      const hook = window.__hands
+      const base = hook.generateLandmarks({ handedness, pose: 'open', x: at.x, y: at.y })
+      const L = (i: number) => base[i]!
+      const palm = Math.hypot((L(9)[0] - L(0)[0]) * aspect, L(9)[1] - L(0)[1])
+      const out: AppState[] = []
+      let sx = 0, sy = 0
+      steps.forEach((s, i) => {
+        sx += s.dx ?? 0; sy += s.dy ?? 0
+        const lm = base.map((p) => [p[0] + sx, p[1] + sy, p[2]] as [number, number, number])
+        lm[4] = [lm[8]![0] + (s.ratio * palm) / aspect, lm[8]![1], lm[8]![2]]
+        hook.pushRawFrame({ t: ts[i]!, frameAspect: aspect, hands: [{ handedness, score: 0.95, landmarks: lm }] })
+        out.push(hook.getState())
+      })
+      return out
+    }, { steps, ts, handedness: o.handedness ?? 'Right', at, aspect: o.frameAspect ?? 4 / 3 })
+  }
+
+  // ---------- §12 primitives ----------
+  /**
+   * Frames (not pushed) of the hand moving along `pts`, one frame per point, in `pose` (default: the hand's current pose).
+   * `rotation` may be a function of the point index (hand roll, radians). The hand must exist unless `pose` is given.
+   */
+  track(pts: Pt[], o: { hand?: Handedness; pose?: Pose; rotation?: number | ((i: number) => number); size?: number } = {}): SyntheticFrame[] {
+    const h = o.hand ?? 'Right'
+    const cur = this.hands.get(h)
+    const out: SyntheticFrame[] = []
+    pts.forEach((p, i) => {
+      const rot = typeof o.rotation === 'function' ? o.rotation(i) : o.rotation ?? cur?.rotation
+      this.hands.set(h, {
+        handedness: h, pose: o.pose ?? cur?.pose ?? 'open', x: p.x, y: p.y,
+        ...(o.size !== undefined ? { size: o.size } : cur?.size !== undefined ? { size: cur.size } : {}),
+        ...(rot !== undefined ? { rotation: rot } : {}),
+      })
+      out.push(this.snapshot())
+    })
+    return out
+  }
+
+  /** Frames (not pushed) of the hand staying where it is for `ms`, optionally switching pose first. */
+  stay(ms: number, o: { hand?: Handedness; pose?: Pose; rotation?: number } = {}): SyntheticFrame[] {
+    const h = o.hand ?? 'Right'
+    const cur = this.hands.get(h)
+    if (!cur) throw new Error(`${h} hand absent`)
+    this.hands.set(h, { ...cur, ...(o.pose ? { pose: o.pose } : {}), ...(o.rotation !== undefined ? { rotation: o.rotation } : {}) })
+    return this.hold(ms)
+  }
+
+  /** Forget a hand without pushing anything (it is simply absent from the next frames). */
+  forget(hand: Handedness) { this.hands.delete(hand) }
+
+  /**
+   * Play steps (hand frames and between-frame ops) and return `getState()` after EVERY step, so tests can assert a per-frame
+   * invariant (e.g. the grab invariant of TEST_API §12.3) instead of sampling the end state.
+   */
+  async playStates(steps: Step[]): Promise<AppState[]> {
+    this.framesPushed += steps.filter((s) => !('op' in s)).length
+    return this.page.evaluate(async ({ steps, realtime, interval }) => {
+      const hook = window.__hands
+      const ch = new MessageChannel()
+      const tick = () => new Promise<void>((r) => { ch.port1.onmessage = () => r(); ch.port2.postMessage(0) })
+      const out: AppState[] = []
+      const t0 = performance.now()
+      for (let i = 0; i < steps.length; i++) {
+        const st = steps[i]! as { op?: string } & Record<string, any>
+        if (st.op === 'wheel') {
+          const el = document.querySelector('[data-testid="board-canvas"]') ?? document.body
+          el.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, composed: true, clientX: st.at.x, clientY: st.at.y, deltaY: st.deltaY, ctrlKey: !!st.ctrlKey }))
+        } else if (st.op === 'camera') hook.setCamera(st.camera)
+        else if (st.op === 'advance') hook.advanceMotion(st.ms)
+        else hook.pushFrame(st as never)
+        out.push(hook.getState())
+        if (realtime) { const wait = t0 + (i + 1) * interval - performance.now(); await new Promise<void>((r) => setTimeout(r, Math.max(0, wait))) } else await tick()
+      }
+      return out
+    }, { steps, realtime: this.realtime, interval: this.frameMs })
+  }
+
+  /** open hand to `at`, then keep still for `settleMs` (so the cursor filter converges and the chrome target settles) */
+  async hoverAt(at: Pt, o: MoveOpts & { settleMs?: number } = {}): Promise<void> {
+    await this.move(at, { ms: 150, ...o })
+    await this.idle(o.settleMs ?? 200)
+  }
+
+  /**
+   * Pinch-click at `at`: approach with an open hand, settle, pinch for `holdMs` (default 90 ms = a tap by the 300 ms rule), open.
+   * `releaseMs` is how long the open hand is held afterwards.
+   */
+  async pinchClick(at: Pt, o: MoveOpts & { settleMs?: number; holdMs?: number; releaseMs?: number } = {}): Promise<void> {
+    await this.hoverAt(at, o)
+    await this.pinchDown({ hand: o.hand ?? 'Right', holdMs: o.holdMs ?? 90 })
+    await this.release({ hand: o.hand ?? 'Right', holdMs: o.releaseMs ?? 150 })
+  }
+
+  /** pinch where the hand is and stay still for `ms` (radial hold, still press, …); does not release */
+  pinchHold(ms: number, o: HandOpts = {}) { return this.holdPose('pinch', ms, o) }
+
+  /**
+   * A drag with micro-releases: the pinch is dropped for `openFrames` frames every `everyFrames` frames while the hand keeps moving
+   * along `pts` (the "regrab" case of TEST_API §12.3). Returns the frames; the hand must already be pinching at pts[0].
+   */
+  microReleaseTrack(pts: Pt[], o: { hand?: Handedness; everyFrames: number; openFrames: number }): SyntheticFrame[] {
+    const h = o.hand ?? 'Right'
+    const out: SyntheticFrame[] = []
+    let i = 0
+    while (i < pts.length) {
+      const closed = pts.slice(i, i + o.everyFrames)
+      out.push(...this.track(closed, { hand: h, pose: 'pinch' }))
+      i += closed.length
+      if (i >= pts.length) break
+      const open = pts.slice(i, i + o.openFrames)
+      out.push(...this.track(open, { hand: h, pose: 'open' }))
+      i += open.length
+    }
+    return out
   }
 
   // ---------- randomized fuzz ----------

@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { test, expect } from '../lib/fixtures'
-import { anchorToCursor, DEFAULT_MAPPING } from '../lib/cursor'
+import { anchorToCursor, getMapping } from '../lib/cursor'
 import { recordMetric } from '../lib/metrics'
 import { addAt, layoutOf, seedThree } from '../lib/scene'
 import { mouseDrag } from '../lib/input'
@@ -112,7 +112,7 @@ test.describe('real camera: hand present', () => {
     await app.page.waitForTimeout(1500) // One-Euro convergence (TEST_API §5.1) before measuring
     const v = app.viewport()
     const ref = truth.hand.frames[0]!
-    const expected = anchorToCursor(ref.anchor!, v)
+    const expected = anchorToCursor(ref.anchor!, v, await getMapping(app.page)) // the active area default changed in §12.2.1: read it from the app
     const raw = await sampleState(app.page, 3000, 100, (s) => (s.hands[0] ? { c: s.hands[0].cursor, r: s.hands[0].rawCursor, h: s.hands[0].handedness } : null))
     const pts = raw.filter((p): p is NonNullable<typeof p> => !!p)
     expect(pts.length).toBeGreaterThan(20)
@@ -272,6 +272,7 @@ test.describe('real camera: translating hand', () => {
     await waitStatus(app, 'tracking')
     await waitHand(app)
     const v = app.viewport()
+    const mapping = await getMapping(app.page)
     // Observed: cursor.x / y over 9 s (1.5 clip periods), timestamped in the page.
     const obs = (await sampleState(app.page, 9000, 50, (s) => (s.hands[0] ? { t: performance.now() / 1000, x: s.hands[0].cursor.x, y: s.hands[0].cursor.y } : null))).filter((p): p is { t: number; x: number; y: number } => !!p)
     expect(obs.length).toBeGreaterThan(100)
@@ -283,7 +284,7 @@ test.describe('real camera: translating hand', () => {
       const a = frames[i]!, b = frames[i + 1]!
       const k = Math.min(1, Math.max(0, (t - a.t) / (b.t - a.t)))
       const anchor: [number, number] = [a.anchor![0] + (b.anchor![0] - a.anchor![0]) * k, a.anchor![1] + (b.anchor![1] - a.anchor![1]) * k]
-      return anchorToCursor(anchor, v, { ...DEFAULT_MAPPING, mirror })
+      return anchorToCursor(anchor, v, { ...mapping, mirror })
     }
     // The clip's phase at sampling time is unknown: find the circular shift of the truth series that best explains the observation.
     const bestRmse = (mirror: boolean) => {

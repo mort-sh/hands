@@ -198,11 +198,84 @@ export class HandTrack {
   /** Steps taken / total steps from `upFrom` to `upTo` (0 = not upsampling). */
   upStep = 0;
   upSteps = 0;
+  // ── hand UI / steady pinch (docs/TEST_API.md §12.2) ──
+  /** Cursor clamped to the viewport: chrome targeting, single-hand drags, the drawn cursor. */
+  uiX = 0;
+  uiY = 0;
+  /** Aim point of the current / last index pinch (cursor just before the fingers started closing). */
+  aimX = 0;
+  aimY = 0;
+  /** Frame time of the aim sample. */
+  aimT = 0;
+  /** Steady-pinch offset added to the cursor while the index pinch is engaged, px. */
+  jx = 0;
+  jy = 0;
+  /** Recent frames (ring of HIST): t, uiX, uiY, index ratio. */
+  readonly hist = new Float64Array(HIST * 4);
+  histN = 0;
+  histHead = 0;
+  /** Hand roll: wrist → middle knuckle, radians, 0 = fingers up, clockwise positive (screen). */
+  twist = 0;
+  /** Written by the hand UI each frame: cursor over chrome / targeting a control. */
+  overChrome = false;
+  uiTarget = false;
+  /** This hand's current index pinch belongs to the chrome (pressed there; ignored by gestures). */
+  uiCaptured = false;
+  /** This hand's current middle pinch started over chrome (swallowed: no zoom). */
+  middleSwallowed = false;
+  /** What the cursor shows (docs/TEST_API.md §12.8), written once per frame by the controller. */
+  cursorState: CursorState = 'idle';
+  /** Short text drawn under the cursor (constant strings; null = none). */
+  hint: string | null = null;
+  /** Radial hold progress 0–1 of this hand's pinch (§12.4.1), or −1 when no hold runs. */
+  radialHold = -1;
+  /** The hold ring is drawn (hold running ≥ `radial.ringDelayMs`). */
+  radialRing = false;
+  /** Dwell-to-click progress 0–1 of this hand on its chrome target (§12.9.2), or −1. */
+  dwell = -1;
+  /**
+   * Viewport rect of the thing this cursor targets — a chrome control, a dock target, a radial chip
+   * (§12.8) — while `snapOn`. The hand layer keeps the cursor and its hint off that rect so they
+   * never cover the target's glyph or label. Written each frame by the hand UI / controller.
+   */
+  snapOn = false;
+  snapL = 0;
+  snapT = 0;
+  snapR = 0;
+  snapB = 0;
+  /** Radial chip: the menu centre (the cursor is pushed outward from it); NaN = an edge snap. */
+  snapOx = Number.NaN;
+  snapOy = Number.NaN;
+
+  setSnap(l: number, t: number, r: number, b: number, ox = Number.NaN, oy = Number.NaN): void {
+    this.snapOn = true;
+    this.snapL = l;
+    this.snapT = t;
+    this.snapR = r;
+    this.snapB = b;
+    this.snapOx = ox;
+    this.snapOy = oy;
+  }
 
   resetPose(): void {
     this.posePending = null;
     this.poseProgress = 0;
     this.poseFired = false;
+  }
+
+  resetUi(): void {
+    this.jx = 0;
+    this.jy = 0;
+    this.histN = 0;
+    this.histHead = 0;
+    this.overChrome = false;
+    this.uiTarget = false;
+    this.uiCaptured = false;
+    this.middleSwallowed = false;
+    this.radialHold = -1;
+    this.radialRing = false;
+    this.dwell = -1;
+    this.snapOn = false;
   }
 
   get pose(): Pose {
@@ -211,6 +284,35 @@ export class HandTrack {
     return this.shape;
   }
 }
+
+/** Drawn cursor state of a hand (docs/TEST_API.md §12.8). */
+export type CursorState =
+  | 'idle'
+  | 'item'
+  | 'chrome'
+  | 'target'
+  | 'pressed'
+  | 'hold'
+  | 'move'
+  | 'pan'
+  | 'zoom'
+  | 'two'
+  | 'radial'
+  | 'scrub'
+  | 'marquee'
+  | 'crop'
+  | 'lost'
+  | 'paused';
+
+/** Frames kept per track for the aim point. */
+const HIST = 8;
+/** Aim look-back window, ms, and how far above `enter` counts as "fingers clearly apart". */
+const AIM_WINDOW_MS = 120;
+const AIM_OPEN_MARGIN = 0.06;
+/** Largest closing jump the steady pinch compensates, px (larger = real motion). */
+const STEADY_MAX_PX = 24;
+/** Motion over which the steady-pinch offset is absorbed, px. */
+const STEADY_DECAY_PX = 40;
 
 const MAX_HANDS = 2;
 const anchor = new Float64Array(2);
@@ -262,6 +364,7 @@ export class HandPipeline {
       const k = tr.upStep / tr.upSteps;
       tr.x = tr.upFromX + (tr.upToX - tr.upFromX) * k;
       tr.y = tr.upFromY + (tr.upToY - tr.upFromY) * k;
+      this.clampUi(tr);
       moved = true;
     }
     return moved;
@@ -276,6 +379,7 @@ export class HandPipeline {
       tr.lost = true;
       tr.index.reset();
       tr.middle.reset();
+      tr.resetUi();
     }
   }
 
@@ -343,13 +447,16 @@ export class HandPipeline {
       if (!tr.active || tr.present) continue;
       tr.index.down = tr.index.up = false;
       tr.middle.down = tr.middle.up = false;
-      if (t - tr.lastSeen > tun.lostGraceMs) {
+      // A hand holding a pinch survives longer gaps (motion blur drops detections in fast drags).
+      const grace = tr.index.engaged || tr.middle.engaged ? tun.pinchLostGraceMs : tun.lostGraceMs;
+      if (t - tr.lastSeen > grace) {
         tr.active = false;
         tr.lost = true;
         tr.index.reset();
         tr.middle.reset();
         tr.hoverItemId = null;
         tr.resetPose();
+        tr.resetUi();
       }
     }
   }
@@ -376,10 +483,12 @@ export class HandPipeline {
       tr.middle.travel = 0;
       tr.hoverItemId = null;
       tr.resetPose();
+      tr.resetUi();
     }
     // Raw (unfiltered) cursor speed since the previous sample, for the fast-motion pinch tolerance.
     const dt = fresh ? 0 : (t - tr.lastSeen) / 1000;
-    const speed = dt > 0 ? Math.hypot(sx - tr.rawX, sy - tr.rawY) / dt : 0;
+    const rawStep = fresh ? 0 : Math.hypot(sx - tr.rawX, sy - tr.rawY);
+    const speed = dt > 0 ? rawStep / dt : 0;
     tr.present = true;
     tr.lastSeen = t;
     tr.handedness = det.handedness;
@@ -405,6 +514,14 @@ export class HandPipeline {
       tr.fx.reset();
       tr.fy.reset();
     }
+    // Steady pinch: the offset taken when the pinch closed is absorbed only by motion (§12.2.4).
+    if (tr.jx !== 0 || tr.jy !== 0) {
+      const k = Math.max(0, 1 - rawStep / STEADY_DECAY_PX);
+      tr.jx *= k;
+      tr.jy *= k;
+      x += tr.jx;
+      y += tr.jy;
+    }
     const n = this.upsampleSteps;
     if (n > 1 && !fresh) {
       // The cursor stays where it is shown and walks to the sample in `n` equal steps, one per
@@ -422,10 +539,13 @@ export class HandPipeline {
       tr.x = x;
       tr.y = y;
     }
+    this.clampUi(tr);
     const m = measureHand(tr.landmarks, aspect, tr.metrics);
     tr.shape = classifyShape(m);
-    const indexGate = m.reach[0]! > PINCH_MIN_REACH;
-    const middleGate = m.reach[1]! > PINCH_MIN_REACH;
+    // A brand-new track cannot pinch yet: hands that arrive pinched and short phantom detections.
+    const grown = t - tr.firstSeen >= tun.pinch.minTrackMs;
+    const indexGate = grown && m.reach[0]! > PINCH_MIN_REACH;
+    const middleGate = grown && m.reach[1]! > PINCH_MIN_REACH;
     tr.index.update(m.indexPinch, indexGate, tun.pinch, t, tr.x, tr.y, speed);
     // Middle pinch only when the index pinch is not engaged (index takes precedence).
     tr.middle.update(
@@ -437,5 +557,81 @@ export class HandPipeline {
       tr.y,
       speed,
     );
+    if (tr.index.down) this.engageAim(tr, t);
+    else if (!tr.index.engaged) {
+      tr.jx = 0;
+      tr.jy = 0;
+    }
+    // Hand roll for the rotate scrub: wrist → middle knuckle in display space.
+    const lm = tr.landmarks;
+    const rx = (lm[27]! - lm[0]!) * aspect * (this.ctx.tuning.mirror ? -1 : 1);
+    const ry = lm[28]! - lm[1]!;
+    tr.twist = Math.atan2(rx, -ry);
+    // History for the next aim point.
+    const h = tr.hist;
+    const i = tr.histHead * 4;
+    h[i] = t;
+    h[i + 1] = tr.uiX;
+    h[i + 2] = tr.uiY;
+    h[i + 3] = m.indexPinch;
+    tr.histHead = (tr.histHead + 1) % HIST;
+    if (tr.histN < HIST) tr.histN++;
+  }
+
+  private clampUi(tr: HandTrack): void {
+    const w = this.ctx.viewportWidth;
+    const h = this.ctx.viewportHeight;
+    tr.uiX = tr.x < 0 ? 0 : tr.x > w - 1 ? w - 1 : tr.x;
+    tr.uiY = tr.y < 0 ? 0 : tr.y > h - 1 ? h - 1 : tr.y;
+  }
+
+  /**
+   * The index pinch engaged on this frame: the aim point is where the cursor was just before the
+   * fingers started closing (the latest recent frame with the fingers clearly apart), and with the
+   * steady pinch the cursor is offset back to it so closing the fingers does not move it.
+   */
+  private engageAim(tr: HandTrack, t: number): void {
+    const tun = this.ctx.tuning;
+    const open = tun.pinch.enter + AIM_OPEN_MARGIN;
+    let found = -1;
+    let oldest = -1;
+    for (let k = 1; k <= tr.histN; k++) {
+      const i = ((tr.histHead - k + HIST * 2) % HIST) * 4;
+      if (t - tr.hist[i]! > AIM_WINDOW_MS) break;
+      const r = tr.hist[i + 3]!;
+      // Fallback: the oldest recent frame with the fingers not yet closed (a slow pinch).
+      if (r > tun.pinch.enter) oldest = i;
+      if (found < 0 && r >= open) found = i;
+    }
+    const i = found >= 0 ? found : oldest;
+    tr.jx = 0;
+    tr.jy = 0;
+    // Farther than a closing jump: the hand really moved — aim where the pinch closed.
+    if (i < 0 || Math.hypot(tr.hist[i + 1]! - tr.uiX, tr.hist[i + 2]! - tr.uiY) > STEADY_MAX_PX) {
+      tr.aimX = tr.uiX;
+      tr.aimY = tr.uiY;
+      tr.aimT = t;
+      return;
+    }
+    tr.aimX = tr.hist[i + 1]!;
+    tr.aimY = tr.hist[i + 2]!;
+    tr.aimT = tr.hist[i]!;
+    if (!tun.handUi.steadyPinch) return;
+    const jx = tr.aimX - tr.uiX;
+    const jy = tr.aimY - tr.uiY;
+    tr.jx = jx;
+    tr.jy = jy;
+    tr.x += jx;
+    tr.y += jy;
+    tr.upFromX += jx;
+    tr.upFromY += jy;
+    tr.upToX += jx;
+    tr.upToY += jy;
+    const l = tr.index;
+    l.startX += jx;
+    l.startY += jy;
+    l.holdX += jx;
+    l.holdY += jy;
+    this.clampUi(tr);
   }
 }

@@ -1,18 +1,23 @@
 import {
   CircleHelp,
   ClipboardPaste,
+  CopyPlus,
   Hand,
   ImagePlus,
   Link,
   Pause,
   Redo2,
   Scan,
+  SendToBack,
   Shapes,
+  Trash2,
   Undo2,
   Video,
   VideoOff,
 } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { type ReactNode, useEffect, useLayoutEffect, useRef } from 'react';
+import { cn } from '@/lib/utils';
+import { DOCK_TARGETS, type DockTarget } from '../engine/dock';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -55,7 +60,7 @@ function ZoomIndicator() {
             className="tabular h-9 min-w-[3.75rem] rounded-md px-2 text-sm text-foreground/85 outline-none hover:bg-muted/60 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
           >
             {/* The accessible name is the visible percentage plus "zoom" (WCAG 2.5.3 label in name). */}
-            <span ref={ref}>100%</span>
+            <span ref={ref} data-hand-static="">100%</span>
             <span className="sr-only"> zoom</span>
           </DropdownMenuTrigger>
         </TooltipTrigger>
@@ -82,14 +87,73 @@ function ZoomIndicator() {
   );
 }
 
+const DOCK_LABEL: Record<DockTarget, { label: string; icon: ReactNode }> = {
+  delete: { label: 'Delete', icon: <Trash2 /> },
+  duplicate: { label: 'Duplicate', icon: <CopyPlus /> },
+  back: { label: 'To back', icon: <SendToBack /> },
+};
+
+/**
+ * Drag dock (§12.9.1): replaces the toolbar while a move drag has travelled 48 px. Three 64 px drop
+ * targets; hit-testing runs in the engine on the rects measured here (once per show / resize).
+ * Not interactive itself — the drag owns the pointer / hand — so it is hidden from assistive tech
+ * (the same actions are on the keyboard: ⌫, ⌘D, ⇧[).
+ */
+function DragDock() {
+  const app = useApp();
+  const dock = useStore(app.editor.dock.store);
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const root = ref.current;
+    if (!root) return;
+    const measure = () =>
+      app.editor.dock.setRects(DOCK_TARGETS.map((id) => root.querySelector(`[data-dock="${id}"]`)!.getBoundingClientRect()));
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [app]);
+  return (
+    <div
+      ref={ref}
+      aria-hidden="true"
+      data-testid="drag-dock"
+      className="island pointer-events-none absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-2 p-2"
+    >
+      {DOCK_TARGETS.map((id) => {
+        const hover = dock.hover === id;
+        const armed = hover && dock.armed;
+        return (
+          <div
+            key={id}
+            data-dock={id}
+            data-testid={`dock-${id}`}
+            data-hover={hover}
+            data-armed={armed}
+            className={cn(
+              'dock-target flex size-16 flex-col items-center justify-center gap-1 rounded-xl text-[11px] font-medium text-muted-foreground [&_svg]:size-5',
+              hover && 'bg-white/10 text-foreground',
+              armed && 'bg-primary/20 text-primary ring-2 ring-primary',
+            )}
+          >
+            {DOCK_LABEL[id].icon}
+            {DOCK_LABEL[id].label}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export function Toolbar() {
   const app = useApp();
   const ui = useStore(app.editor.ui);
   const tracker = useStore(app.hands.state);
+  const dockVisible = useStore(app.editor.dock.store).visible;
   const run = (id: string) => actionById(id).run(app);
   const cameraOn = tracker.cameraOn;
   const showPause = cameraOn || tracker.source === 'synthetic';
 
+  if (dockVisible) return <DragDock />;
   return (
     <div
       role="toolbar"

@@ -24,17 +24,33 @@ Production build: `npm run build && npm run preview` (http://localhost:4173). Th
 
 ## Tutorial
 
-Press **?** (or **How it works** on an empty board) — the help sheet opens on a seven-step quick start, each step with a small looping illustration:
+Press **?** (or **How it works** on an empty board) — the help sheet opens on a nine-step quick start, each step with a small looping illustration (a still frame that tells the same story when the system asks for reduced motion):
 
 1. **Add images** — drop files anywhere, paste with `⌘V` / `Ctrl+V`, or use the **+** button.
 2. **Turn on the camera** — press `C`. Tracking runs on this device; video never leaves it.
 3. **Move the cursor** — hold up an open hand, palm to the camera. The ring cursor follows; nothing changes until you pinch.
 4. **Pinch to move or pan** — touch thumb and index tips on an image to drag it, or on empty space to pan. Open your fingers to drop.
-5. **Two hands** — pinch with both hands and pull apart to zoom; pinch both on an image to scale and twist it.
-6. **Hold a pose** — hold still until the ring fills: victory fits all, thumbs-up undoes, a fist grabs the board.
-7. **Snapping** — moved and resized images snap to other images' edges, centres and equal gaps, with guide lines.
+5. **Use the buttons** — point at any button and pinch to press it. Menus, lists and sliders work too.
+6. **Hold for the menu** — pinch and hold still until a ring of actions opens at your hand; move onto one, rest until it fills, let go.
+7. **Two hands** — pinch with both hands and pull apart to zoom; pinch both on an image to scale and twist it.
+8. **Hold a pose** — hold still until the ring fills: victory fits all, thumbs-up undoes, a fist grabs the board.
+9. **Snapping** — moved and resized images snap to other images' edges, centres and equal gaps, with guide lines.
 
 **Start the interactive tour** (next to the tabs, also in the board menu and `⌘K`) then walks through every gesture and checks each one off when it sees you do it. The second tab, **Gestures & shortcuts**, is the full reference.
+
+## Using Hands without touching the mouse
+
+Everything on screen works with your hand. A first session, start to finish, with the keyboard and mouse out of reach:
+
+1. **Turn the camera on** — press `C` once (or click the camera button). From here on, hands only. The first time, a short note says the two things worth knowing: *pinch any button to press it*, and *pinch and hold on the board for the menu*. Your cursor also says **Pinch to press** over a control until you have pressed one, and **Pinch & hold for menu** once after you rest on the board for a couple of seconds.
+2. **Add images** — pinch and hold still on empty board space until the ring of actions opens. Move onto **Add**, rest until it fills, and let go; then pick **Samples**, **Paste** or **From URL…** the same way (the URL dialog's field takes typing — the one step that needs a keyboard; choosing files needs the system file picker, so Hands tells you to drop files instead).
+3. **Arrange them** — pinch an image to drag it; open your fingers to drop. Drag to the screen edge and the board scrolls with you. Pinch with both hands to scale and rotate.
+4. **Delete, duplicate or send back** — while you drag an image, the toolbar turns into three targets. Rest on **Delete**, **Duplicate** or **To back** until it lights up, then let go; the image is deleted, copied or sent back from where the drag started (a toast offers Undo).
+5. **Edit** — pinch and hold *on an image* for its menu: To front, To back, Duplicate, Delete, **Rotate**, **Scale** and **Opacity** you control by moving your hand, and **More** (zoom to, flip, grayscale, lock, arrange…). **More › Crop** enters crop mode: pinch near a handle to drag it, inside the image to slide the crop, outside to finish.
+6. **Undo, fit, boards, settings** — the canvas menu has Undo, Redo, Fit all and **More** (snapping, select all, next / previous board, settings, tutorial, pause). Or just pinch the toolbar and board-menu buttons: every menu, tab, switch and slider in the app answers to a pinch, and lists scroll when you pinch-drag them.
+7. **Two quick pinches** zoom to the image under your hand, or fit everything on empty space.
+8. **When pinching is tiring** — Settings › Tracking › **Dwell to click** lets an open hand that stays still on a button press it after 0.6–1.8 s (off by default).
+9. **Pause** — hold the rock pose (index + little finger) to pause and resume gestures.
 
 ## Using it
 

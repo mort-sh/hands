@@ -4,6 +4,7 @@ import { type GestureEvent, GestureEngine } from './gestures';
 import { HandPipeline } from './pipeline';
 import { generateLandmarks, type SyntheticHand, type SyntheticPose } from './synthetic';
 import { cloneTuning, DEFAULT_TUNING, mergeTuning, type Tuning } from './tuning';
+import { legacyTiming } from './legacyTiming';
 
 const FRAME = 16;
 let tuning: Tuning;
@@ -14,7 +15,7 @@ let events: GestureEvent[];
 let t: number;
 
 beforeEach(() => {
-  tuning = cloneTuning(DEFAULT_TUNING);
+  tuning = legacyTiming(cloneTuning(DEFAULT_TUNING));
   tuning.smoothing.enabled = false;
   editor = new Editor();
   editor.setViewport(1000, 800);

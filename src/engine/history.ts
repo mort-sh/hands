@@ -88,6 +88,26 @@ export class History {
     return true;
   }
 
+  /** The entry on top of the undo stack (the one the last commit recorded), or null. */
+  get lastEntry(): HistoryEntry | null {
+    return this.undoStack.at(-1) ?? null;
+  }
+
+  /**
+   * Re-opens `entry` — which must still be on top of the undo stack — as the open transaction, so
+   * the next commit records ONE step from its original before-state (a drag resumed after a short
+   * release). Returns false (nothing changed) if it is no longer on top or a transaction is open.
+   */
+  reopen(entry: HistoryEntry): boolean {
+    if (this.tx || this.undoStack.at(-1) !== entry) return false;
+    this.undoStack.pop();
+    const before = new Map<string, ItemData | null>();
+    for (const [id, c] of entry.changes) before.set(id, c.before);
+    this.tx = { label: entry.label, before, depth: 1 };
+    this.version++;
+    return true;
+  }
+
   /** Aborts the transaction, restoring every touched item to its before-state. */
   cancel(): void {
     const tx = this.tx;

@@ -18,7 +18,8 @@ export async function addAt(app: App, name: ImageName, at: Pt, scale = 1): Promi
  * a red 320x240 @ (260,230) [100..420 × 110..350], b green 320x240 @ (640,230) [480..800 × 110..350],
  * c blue 240x320 @ (520,520) [400..640 × 360..680].
  */
-export async function seedThree(app: App) {
+export interface ThreeIds { a: string; b: string; c: string; pos: { a: Pt; b: Pt; c: Pt } }
+export async function seedThree(app: App): Promise<ThreeIds> {
   const a = await addAt(app, 'red', { x: 260, y: 230 })
   const b = await addAt(app, 'green', { x: 640, y: 230 })
   const c = await addAt(app, 'blue', { x: 520, y: 520 })
@@ -70,3 +71,23 @@ export const screenCentre = (i: ItemState): Pt => ({ x: i.screenAabb.x + i.scree
 
 /** layout without ids (ids of duplicated/restored items may be regenerated) */
 export const layoutNoId = (items: ItemState[]) => layoutOf(items).map(({ id: _id, ...rest }) => rest)
+
+/**
+ * A snap-candidate-rich scene (camera reset ⇒ world == viewport px): 15 small images on a jittered 5 × 3 grid (so a drag across it passes
+ * dozens of alignment / spacing candidates) and one `mover` (purple, 90×90) at the bottom-left, clear of the grid and of the chrome.
+ */
+export async function seedGrid(app: App) {
+  const kinds: ImageName[] = ['red', 'green', 'yellow', 'blue', 'purple', 'wide', 'tiny']
+  const scales: Record<string, number> = { red: 0.35, green: 0.3, yellow: 0.3, blue: 0.3, purple: 0.28, wide: 0.1, tiny: 4 }
+  const others: string[] = []
+  let n = 0
+  for (let j = 0; j < 3; j++) {
+    for (let i = 0; i < 5; i++) {
+      const kind = kinds[(i * 3 + j * 2) % kinds.length]!
+      others.push(await addAt(app, kind, { x: 190 + i * 220 + ((n * 37) % 41), y: 200 + j * 150 + ((n * 53) % 29) }, scales[kind]!))
+      n++
+    }
+  }
+  const mover = await addAt(app, 'purple', { x: 140, y: 620 }, 0.3)
+  return { mover, others, moverPos: { x: 140, y: 620 } }
+}

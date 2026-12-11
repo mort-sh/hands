@@ -58,6 +58,18 @@ function cameraHint(tracker: TrackerState, simulate: boolean): string {
   return tracker.cameraOn ? 'Tracks your hands with the webcam. Shortcut C.' : 'Off — turn on to control the board with your hands. Shortcut C.';
 }
 
+/** Quiet sub-heading for the fine-tuning rows at the end of a tab. */
+function Section({ title, hint }: { title: string; hint: string }) {
+  return (
+    <div className="pt-6 pb-2">
+      <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">{title}</h3>
+      <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{hint}</p>
+    </div>
+  );
+}
+
+const DWELL_CHOICES = [0, 600, 900, 1200, 1800];
+
 function Row({ label, hint, htmlFor, children }: { label: string; hint?: string; htmlFor?: string; children: ReactNode }) {
   return (
     <div className="grid grid-cols-1 items-center gap-x-6 gap-y-1.5 py-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,15rem)]">
@@ -192,6 +204,156 @@ export default function SettingsDialog({ open, onOpenChange }: { open: boolean; 
                 format={(v) => `${v} ms`}
                 onChange={(v) => update({ grabHoldMs: v })}
               />
+              <Row
+                label="Keep dragging after a brief release"
+                hint="If your fingers part for a moment mid-drag, pinching again near the same spot continues the same drag (one undo step)."
+                htmlFor="setting-regrab"
+              >
+                <Switch id="setting-regrab" data-testid="setting-regrab" checked={t.regrab.enabled} onCheckedChange={(v) => update({ regrab: { enabled: v } })} />
+              </Row>
+              <SliderRow
+                id="setting-regrab-ms"
+                label="Brief release"
+                hint="The longest gap that still continues the drag."
+                value={t.regrab.windowMs}
+                min={100}
+                max={600}
+                step={25}
+                format={(v) => `${v} ms`}
+                onChange={(v) => update({ regrab: { windowMs: v } })}
+              />
+              <Row
+                label="Radial menu"
+                hint="Pinch and hold still for half a second to open a menu of actions at your hand."
+                htmlFor="setting-radial"
+              >
+                <Switch id="setting-radial" data-testid="setting-radial" checked={t.radial.enabled} onCheckedChange={(v) => update({ radial: { enabled: v } })} />
+              </Row>
+              <SliderRow
+                id="setting-radial-hold-ms"
+                label="Menu hold"
+                hint="How long to hold a still pinch before the radial menu opens."
+                value={t.radial.holdMs}
+                min={250}
+                max={1200}
+                step={50}
+                format={(v) => `${v} ms`}
+                onChange={(v) => update({ radial: { holdMs: v } })}
+              />
+              <Row label="Rotate with" hint="How the menu's Rotate control follows your hand." htmlFor="setting-rotate-input">
+                <Select value={t.radial.rotateInput} onValueChange={(v) => update({ radial: { rotateInput: v as 'twist' | 'dial' } })}>
+                  <SelectTrigger id="setting-rotate-input" data-testid="setting-rotate-input" className="w-full sm:w-56">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="twist">Twist your hand</SelectItem>
+                    <SelectItem value="dial">Circle around the menu</SelectItem>
+                  </SelectContent>
+                </Select>
+              </Row>
+              <Row label="Double pinch" hint="Two quick pinches zoom to the image under your hand, or fit everything on empty space." htmlFor="setting-double-pinch">
+                <Switch
+                  id="setting-double-pinch"
+                  data-testid="setting-double-pinch"
+                  checked={t.doublePinch.enabled}
+                  onCheckedChange={(v) => update({ doublePinch: { enabled: v } })}
+                />
+              </Row>
+              <Row label="Glide after panning" hint="The board keeps moving briefly when you let go of a fast hand pan." htmlFor="setting-kinetic">
+                <Switch id="setting-kinetic" data-testid="setting-kinetic" checked={t.kinetic.enabled} onCheckedChange={(v) => update({ kinetic: { enabled: v } })} />
+              </Row>
+              <Row
+                label="Scroll at the edges while dragging"
+                hint="Dragging an image or a selection box to the screen edge moves the board."
+                htmlFor="setting-autopan"
+              >
+                <Switch id="setting-autopan" data-testid="setting-autopan" checked={t.autoPan.enabled} onCheckedChange={(v) => update({ autoPan: { enabled: v } })} />
+              </Row>
+              <Row
+                label="Drop on the toolbar to delete or duplicate"
+                hint="While you drag an image, the toolbar turns into Delete, Duplicate and To back. Rest on one for a moment, then let go."
+                htmlFor="setting-dock"
+              >
+                <Switch id="setting-dock" data-testid="setting-dock" checked={t.dock.enabled} onCheckedChange={(v) => update({ dock: { enabled: v } })} />
+              </Row>
+              <Section title="Fine-tuning" hint="Timings and distances for real hands. The defaults suit most people; change one at a time." />
+              <SliderRow
+                id="setting-hold-move"
+                label="Menu hold steadiness"
+                hint="How far a held pinch may wander and still open the menu. Raise it if your hand shakes; lower it if the menu opens mid-drag."
+                value={t.radial.holdMovePx}
+                min={4}
+                max={32}
+                step={2}
+                format={(v) => `${v} px`}
+                onChange={(v) => update({ radial: { holdMovePx: v } })}
+              />
+              <SliderRow
+                id="setting-radial-arm-ms"
+                label="Menu choice rest"
+                hint="How long your hand rests on a menu slice before letting go runs it. Shorter is quicker; longer prevents accidental picks."
+                value={t.radial.armMs}
+                min={0}
+                max={1000}
+                step={50}
+                format={(v) => (v ? `${v} ms` : 'Instant')}
+                onChange={(v) => update({ radial: { armMs: v } })}
+              />
+              <SliderRow
+                id="setting-regrab-radius"
+                label="Re-pinch distance"
+                hint="How close to where you let go a quick re-pinch must be to continue the same drag."
+                value={t.regrab.radiusPx}
+                min={16}
+                max={160}
+                step={8}
+                format={(v) => `${v} px`}
+                onChange={(v) => update({ regrab: { radiusPx: v } })}
+              />
+              <SliderRow
+                id="setting-double-pinch-gap"
+                label="Double pinch speed"
+                hint="The longest pause between the two pinches of a double pinch."
+                value={t.doublePinch.maxGapMs}
+                min={150}
+                max={800}
+                step={25}
+                format={(v) => `${v} ms`}
+                onChange={(v) => update({ doublePinch: { maxGapMs: v } })}
+              />
+              <SliderRow
+                id="setting-kinetic-decay"
+                label="Glide length"
+                hint="How long the board keeps gliding after a fast pan."
+                value={t.kinetic.decayMs}
+                min={100}
+                max={1200}
+                step={25}
+                format={(v) => `${v} ms`}
+                onChange={(v) => update({ kinetic: { decayMs: v } })}
+              />
+              <SliderRow
+                id="setting-autopan-edge"
+                label="Edge scroll zone"
+                hint="How close to the screen edge a dragging hand starts scrolling the board."
+                value={t.autoPan.edgePx}
+                min={16}
+                max={160}
+                step={8}
+                format={(v) => `${v} px`}
+                onChange={(v) => update({ autoPan: { edgePx: v } })}
+              />
+              <SliderRow
+                id="setting-dock-arm-ms"
+                label="Drop target delay"
+                hint="How long a drag rests on Delete, Duplicate or To back before letting go uses it."
+                value={t.dock.armMs}
+                min={0}
+                max={1000}
+                step={50}
+                format={(v) => (v ? `${v} ms` : 'Instant')}
+                onChange={(v) => update({ dock: { armMs: v } })}
+              />
             </TabsContent>
 
             <TabsContent value="tracking" className="divide-y divide-border">
@@ -206,6 +368,68 @@ export default function SettingsDialog({ open, onOpenChange }: { open: boolean; 
                     <SelectItem value="Left">Left hand</SelectItem>
                   </SelectContent>
                 </Select>
+              </Row>
+              <Row
+                label="Use buttons with your hand"
+                hint="Point at any button, menu or slider and pinch to press it. Overshoot the screen edge to reach the bars."
+                htmlFor="setting-hand-ui"
+              >
+                <Switch id="setting-hand-ui" data-testid="setting-hand-ui" checked={t.handUi.enabled} onCheckedChange={(v) => update({ handUi: { enabled: v } })} />
+              </Row>
+              <SliderRow
+                id="setting-magnet"
+                label="Button magnet"
+                hint="How far from a button the hand cursor still picks it. Larger is easier to hit; smaller suits dense menus."
+                value={t.handUi.magnetPx}
+                min={0}
+                max={48}
+                step={2}
+                format={(v) => (v ? `${v} px` : 'Off')}
+                onChange={(v) => update({ handUi: { magnetPx: v } })}
+              />
+              <SliderRow
+                id="setting-click-slop"
+                label="Click tolerance"
+                hint="How far your hand may drift between pinching and letting go and still press the button."
+                value={t.handUi.clickSlopPx}
+                min={4}
+                max={64}
+                step={2}
+                format={(v) => `${v} px`}
+                onChange={(v) => update({ handUi: { clickSlopPx: v } })}
+              />
+              <Row
+                label="Steady pinch"
+                hint="Keeps the cursor where you aimed while your fingers close, so pinching does not nudge it off a button."
+                htmlFor="setting-steady-pinch"
+              >
+                <Switch
+                  id="setting-steady-pinch"
+                  data-testid="setting-steady-pinch"
+                  checked={t.handUi.steadyPinch}
+                  onCheckedChange={(v) => update({ handUi: { steadyPinch: v } })}
+                />
+              </Row>
+              <Row
+                label="Dwell to click"
+                hint="Hold an open hand still on a button to press it, without pinching. For when pinching is tiring or hard."
+                htmlFor="setting-dwell"
+              >
+                <Select value={String(t.handUi.dwellMs)} onValueChange={(v) => update({ handUi: { dwellMs: Number(v) } })}>
+                  <SelectTrigger id="setting-dwell" data-testid="setting-dwell" className="w-full sm:w-40">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(DWELL_CHOICES.includes(t.handUi.dwellMs) ? DWELL_CHOICES : [...DWELL_CHOICES, t.handUi.dwellMs].sort((a, b) => a - b)).map((ms) => (
+                      <SelectItem key={ms} value={String(ms)}>
+                        {ms ? `${ms} ms` : 'Off'}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Row>
+              <Row label="Cursor hints" hint="Short labels under the hand cursor: what a held pose will do, and the gesture that just started." htmlFor="setting-hints">
+                <Switch id="setting-hints" data-testid="setting-hints" checked={t.handUi.hints} onCheckedChange={(v) => update({ handUi: { hints: v } })} />
               </Row>
               <SliderRow
                 id="setting-pinch"
@@ -309,6 +533,17 @@ export default function SettingsDialog({ open, onOpenChange }: { open: boolean; 
                   />
                 </div>
               </Row>
+              <SliderRow
+                id="setting-pinch-grace"
+                label="Keep a pinch through tracking gaps"
+                hint="How long a pinching hand may vanish (fast moves blur the camera image) before its drag is dropped."
+                value={t.pinchLostGraceMs}
+                min={150}
+                max={800}
+                step={50}
+                format={(v) => `${v} ms`}
+                onChange={(v) => update({ pinchLostGraceMs: v })}
+              />
               <Row label="Mirror" hint="Selfie view: moving your hand right moves the cursor right." htmlFor="setting-mirror">
                 <Switch id="setting-mirror" data-testid="setting-mirror" checked={t.mirror} onCheckedChange={(v) => update({ mirror: v })} />
               </Row>
@@ -320,6 +555,40 @@ export default function SettingsDialog({ open, onOpenChange }: { open: boolean; 
                   onCheckedChange={(v) => void app.setSimulate(v)}
                 />
               </Row>
+              <Section title="Fine-tuning" hint="Debounces against phantom detections, and list scrolling. Change one at a time." />
+              <SliderRow
+                id="setting-new-hand-delay"
+                label="New hand delay"
+                hint="A hand that just appeared cannot pinch for this long — stops a hand that enters the frame already pinched from grabbing."
+                value={t.pinch.minTrackMs}
+                min={0}
+                max={500}
+                step={25}
+                format={(v) => (v ? `${v} ms` : 'Off')}
+                onChange={(v) => update({ pinch: { minTrackMs: v } })}
+              />
+              <SliderRow
+                id="setting-join-delay"
+                label="Second hand delay"
+                hint="How long a second pinch must last before it joins a running gesture as a two-hand zoom."
+                value={t.twoHand.joinMs}
+                min={0}
+                max={300}
+                step={10}
+                format={(v) => (v ? `${v} ms` : 'Off')}
+                onChange={(v) => update({ twoHand: { joinMs: v } })}
+              />
+              <SliderRow
+                id="setting-scroll-slop"
+                label="Scroll start distance"
+                hint="How far a pinch on a list must move before it scrolls instead of pressing."
+                value={t.handUi.scrollSlopPx}
+                min={4}
+                max={48}
+                step={2}
+                format={(v) => `${v} px`}
+                onChange={(v) => update({ handUi: { scrollSlopPx: v } })}
+              />
               <div className="pt-3">
                 <Button data-testid="settings-reset" variant="ghost" size="sm" onClick={reset}>
                   <RotateCcw /> Reset gestures & tracking to defaults

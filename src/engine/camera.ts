@@ -103,12 +103,19 @@ export class CameraMotion {
   private mode: 'none' | 'inertia' | 'flight' = 'none';
   private vx = 0; // screen px / ms
   private vy = 0;
+  private tau = 90;
   private lastT = 0;
   private from: CameraState = { x: 0, y: 0, zoom: 1 };
   private to: CameraState = { x: 0, y: 0, zoom: 1 };
   private t0 = 0;
   private duration = 0;
   reducedMotion = false;
+  /**
+   * Test clock (`setMotionClock('manual')`): the render loop no longer advances the motion; only
+   * `advance()` does, on `manualNow`.
+   */
+  manual = false;
+  manualNow = 0;
 
   constructor(private readonly camera: Camera) {}
 
@@ -116,14 +123,30 @@ export class CameraMotion {
     return this.mode !== 'none';
   }
 
+  /** 'none' | 'inertia' | 'flight' (`getState().motion.kind`). */
+  get kind(): 'none' | 'inertia' | 'flight' {
+    return this.mode;
+  }
+
+  /** Current glide velocity, screen px/ms (0 unless gliding). */
+  get velocityX(): number {
+    return this.mode === 'inertia' ? this.vx : 0;
+  }
+  get velocityY(): number {
+    return this.mode === 'inertia' ? this.vy : 0;
+  }
+
   stop(): void {
     this.mode = 'none';
   }
 
-  /** Start inertia from a screen-space release velocity (px/ms). Ignored if slow or reduced motion. */
-  fling(vx: number, vy: number, now: number): void {
+  /**
+   * Start inertia from a screen-space release velocity (px/ms) decaying with time constant `tauMs`.
+   * Ignored below `minSpeed` (px/ms) or with reduced motion; capped at 6 px/ms.
+   */
+  fling(vx: number, vy: number, now: number, tauMs = 90, minSpeed = 0.25): void {
     const speed = Math.hypot(vx, vy);
-    if (this.reducedMotion || speed < 0.25) {
+    if (this.reducedMotion || speed < minSpeed) {
       this.mode = 'none';
       return;
     }
@@ -131,8 +154,20 @@ export class CameraMotion {
     const k = speed > max ? max / speed : 1;
     this.vx = vx * k;
     this.vy = vy * k;
+    this.tau = tauMs;
     this.lastT = now;
     this.mode = 'inertia';
+  }
+
+  /** Manual clock: advances `manualNow` by `ms` in display-frame steps (deterministic tests). */
+  advance(ms: number): void {
+    let left = Math.max(0, ms);
+    while (left > 0) {
+      const step = Math.min(16, left);
+      left -= step;
+      this.manualNow += step;
+      this.tick(this.manualNow);
+    }
   }
 
   flyTo(target: CameraState, now: number, duration = 280): void {
@@ -159,8 +194,8 @@ export class CameraMotion {
       this.lastT = now;
       if (dt <= 0) return true;
       this.camera.panByScreen(this.vx * dt, this.vy * dt);
-      // τ ≈ 90 ms: a brisk, physical glide that settles in ~350 ms.
-      const decay = Math.exp(-dt / 90);
+      // τ = 90 ms (pointer: a brisk glide settling in ~350 ms) or `kinetic.decayMs` (hand pans).
+      const decay = Math.exp(-dt / this.tau);
       this.vx *= decay;
       this.vy *= decay;
       if (Math.hypot(this.vx, this.vy) < 0.02) this.mode = 'none';

@@ -5,6 +5,7 @@
  * user focused or pressed outside any overlay and hand focus back to it (WAI-ARIA dialog pattern).
  */
 
+import { HAND_POINTER_ID, TEXT_ENTRY } from '../app/handUi';
 import { OVERLAY_SELECTOR as OVERLAY } from '../app/dom';
 
 const CONTROL = 'button,a[href],input,select,textarea,[tabindex]:not([tabindex="-1"])';
@@ -12,6 +13,8 @@ const OPEN_OVERLAY = '[role="dialog"][data-state="open"],[role="alertdialog"][da
 const OPEN_MODAL = '[role="dialog"][data-state="open"],[role="alertdialog"][data-state="open"]';
 
 let opener: HTMLElement | null = null;
+/** The last press came from the hand UI (synthetic pointer events with the hand's pointer id). */
+let handInput = false;
 let installed = false;
 
 export function installFocusTracking(): void {
@@ -21,7 +24,12 @@ export function installFocusTracking(): void {
     'focusin',
     (e) => {
       const t = e.target;
-      if (t instanceof HTMLElement && t !== document.body && !t.closest(OVERLAY)) opener = t;
+      if (!(t instanceof HTMLElement) || t === document.body || t.closest(OVERLAY)) return;
+      opener = t;
+      // After a hand press, focus never parks on a chrome control outside the open overlays —
+      // Radix hands it back to a menu trigger or dialog opener on close. Parked there it would
+      // show its tooltip and let Space / Enter re-trigger it; text fields keep it (§12.2.5).
+      if (handInput && !t.matches(TEXT_ENTRY)) t.blur();
     },
     true,
   );
@@ -49,13 +57,15 @@ export function installFocusTracking(): void {
     'keydown',
     (e) => {
       if (e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt' || e.key === 'Meta') return;
+      handInput = false;
       if (root.dataset.modality !== 'keyboard') root.dataset.modality = 'keyboard';
     },
     true,
   );
   document.addEventListener(
     'pointerdown',
-    () => {
+    (e) => {
+      handInput = !e.isTrusted && e instanceof PointerEvent && e.pointerId === HAND_POINTER_ID;
       if (root.dataset.modality !== 'pointer') root.dataset.modality = 'pointer';
     },
     true,

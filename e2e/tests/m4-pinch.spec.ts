@@ -25,8 +25,10 @@ const tuning = (app: App) => app.page.evaluate(() => window.__hands.getTuning())
 test.describe('pinch v2: engage', () => {
   test.beforeEach(async ({ app }) => { await app.open() })
 
-  test('defaults are enter 0.22, release 0.07, exit 0.32, releaseMs 15', async ({ app }) => {
-    expect((await tuning(app)).pinch).toEqual({ enter: 0.22, release: 0.07, exit: 0.32, releaseMs: 15 })
+  test('defaults are enter 0.22, release 0.07, exit 0.32, releaseMs 15, minTrackMs 100 (product defaults, no §12 legacy switches)', async ({ app }) => {
+    await app.page.evaluate(() => localStorage.clear()) // the fixture's legacy patch was persisted by beforeEach: start from a clean tuning
+    await app.open({ hand: 'default' })
+    expect((await tuning(app)).pinch).toEqual({ enter: 0.22, release: 0.07, exit: 0.32, releaseMs: 15, minTrackMs: 100 })
   })
 
   test('from open, ratios 0.30 and 0.25 never engage; 0.21 engages on its first frame', async ({ app }) => {
@@ -398,37 +400,37 @@ test.describe('saved tuning migration (§11.1)', () => {
   const OLD_DEFAULTS = { pinch: { enter: 0.32, exit: 0.45, releaseMs: 60 } }
   const store = (app: App, v: unknown) => app.page.evaluate((v) => localStorage.setItem('hands.tuning', JSON.stringify(v)), v)
   const savedPinch = (app: App) => app.page.evaluate(() => JSON.parse(localStorage.getItem('hands.tuning') ?? '{}').pinch)
-  const tighter = (app: App) => app.page.locator(TOAST).filter({ hasText: /Pinch detection is tighter/i })
+  const tighter = (app: App) => app.page.getByTestId('toast-pinch-migrated').filter({ hasText: /Pinch detection is tighter/i })
 
   test('old defaults (no pinch.release key) → new defaults, silently, saved at once', async ({ app }) => {
-    await app.open({ snap: 'default' })
+    await app.open({ snap: 'default', hand: 'default' })
     await store(app, OLD_DEFAULTS)
     await app.reload()
-    expect((await tuning(app)).pinch).toEqual({ enter: 0.22, release: 0.07, exit: 0.32, releaseMs: 15 })
+    expect((await tuning(app)).pinch).toEqual({ enter: 0.22, release: 0.07, exit: 0.32, releaseMs: 15, minTrackMs: 100 })
     await app.page.waitForTimeout(1500)
     await expect(tighter(app)).toHaveCount(0)
     expect(await savedPinch(app)).toMatchObject({ release: 0.07, enter: 0.22 })
   })
 
   test('a customised old sensitivity keeps enter/exit, gets release 0.07 / releaseMs 15, and shows one toast once', async ({ app }) => {
-    await app.open({ snap: 'default' })
+    await app.open({ snap: 'default', hand: 'default' })
     await store(app, { pinch: { enter: 0.28, exit: 0.38, releaseMs: 60 } })
     await app.reload()
-    expect((await tuning(app)).pinch).toEqual({ enter: 0.28, release: 0.07, exit: 0.38, releaseMs: 15 })
+    expect((await tuning(app)).pinch).toEqual({ enter: 0.28, release: 0.07, exit: 0.38, releaseMs: 15, minTrackMs: 100 })
     await expect(tighter(app).first()).toBeVisible()
     expect(await savedPinch(app)).toMatchObject({ enter: 0.28, exit: 0.38, release: 0.07 })
     // the migration happens once: no toast and no change on the next load
     await app.reload()
-    expect((await tuning(app)).pinch).toEqual({ enter: 0.28, release: 0.07, exit: 0.38, releaseMs: 15 })
+    expect((await tuning(app)).pinch).toEqual({ enter: 0.28, release: 0.07, exit: 0.38, releaseMs: 15, minTrackMs: 100 })
     await app.page.waitForTimeout(1500)
     await expect(tighter(app)).toHaveCount(0)
   })
 
   test('a tuning that already has pinch.release is left alone (no toast)', async ({ app }) => {
-    await app.open({ snap: 'default' })
+    await app.open({ snap: 'default', hand: 'default' })
     await store(app, { pinch: { enter: 0.26, exit: 0.36, release: 0.1, releaseMs: 30 } })
     await app.reload()
-    expect((await tuning(app)).pinch).toEqual({ enter: 0.26, release: 0.1, exit: 0.36, releaseMs: 30 })
+    expect((await tuning(app)).pinch).toEqual({ enter: 0.26, release: 0.1, exit: 0.36, releaseMs: 30, minTrackMs: 100 })
     await app.page.waitForTimeout(1200)
     await expect(tighter(app)).toHaveCount(0)
   })

@@ -41,6 +41,8 @@ export const ACTIONS: Action[] = [
   { id: 'paste', label: 'Paste', keys: [MOD, 'V'], group: 'Board', keywords: 'clipboard', run: (a) => void a.pasteFromClipboard() },
   { id: 'samples', label: 'Add sample images', group: 'Board', keywords: 'demo example', run: (a) => void a.addSamples() },
   { id: 'new-board', label: 'New board', group: 'Board', keywords: 'create', run: (a) => void a.createBoard() },
+  { id: 'next-board', label: 'Next board', group: 'Board', keywords: 'switch cycle', run: (a) => void a.cycleBoard(1) },
+  { id: 'prev-board', label: 'Previous board', group: 'Board', keywords: 'switch cycle back', run: (a) => void a.cycleBoard(-1) },
   { id: 'export-board', label: 'Export board file…', keys: [MOD, '⇧', 'E'], group: 'Board', keywords: 'save download backup zip', run: (a) => void a.exportBoard() },
   { id: 'import-board', label: 'Import board file…', keys: [MOD, '⇧', 'O'], group: 'Board', keywords: 'load open zip', run: (a) => a.uiEvents.emit('open-import-picker', undefined) },
   { id: 'export-png-view', label: 'Export view as PNG', keys: [MOD, 'E'], group: 'Board', keywords: 'image screenshot save', run: (a) => void a.exportPng('view') },
@@ -50,6 +52,8 @@ export const ACTIONS: Action[] = [
   { id: 'undo', label: 'Undo', keys: [MOD, 'Z'], group: 'Edit', run: (a) => a.editor.undo() },
   { id: 'redo', label: 'Redo', keys: [MOD, '⇧', 'Z'], group: 'Edit', run: (a) => a.editor.redo() },
   { id: 'select-all', label: 'Select all', keys: [MOD, 'A'], group: 'Edit', run: (a) => a.editor.selectAll() },
+  { id: 'select-mode', label: 'Select mode', group: 'Edit', keywords: 'multi select several pick toggle', run: (a) => a.editor.setSelectMode(!a.editor.selectMode) },
+  { id: 'radial', label: 'Radial menu', keys: ['R'], group: 'Edit', keywords: 'pie wheel quick menu', run: (a) => a.toggleRadial() },
   { id: 'deselect', label: 'Deselect', keys: ['Esc'], group: 'Edit', keywords: 'clear selection', run: (a) => a.editor.clearSelection() },
   { id: 'duplicate', label: 'Duplicate', keys: [MOD, 'D'], group: 'Edit', keywords: 'copy clone', run: (a) => a.editor.duplicate(sel(a)) },
   { id: 'delete', label: 'Delete', keys: ['⌫'], group: 'Edit', keywords: 'remove', run: (a) => a.editor.deleteItems(sel(a)) },
@@ -100,6 +104,7 @@ export const ACTIONS: Action[] = [
   { id: 'backward', label: 'Send backward', keys: ['['], group: 'Layout', keywords: 'z order lower', run: (a) => a.editor.reorder(sel(a), 'backward') },
   { id: 'back', label: 'Send to back', keys: ['⇧', '['], group: 'Layout', keywords: 'z order lower', run: (a) => a.editor.reorder(sel(a), 'back') },
   { id: 'arrange', label: 'Arrange (pack tightly)', keys: ['⇧', 'A'], group: 'Layout', keywords: 'optimize pack tidy auto layout', run: (a) => a.editor.arrange(sel(a)) },
+  { id: 'arrange-all', label: 'Arrange whole board', group: 'Layout', keywords: 'optimize pack tidy auto layout everything', run: (a) => a.editor.arrange() },
   { id: 'align-left', label: 'Align left edges', group: 'Layout', run: (a) => a.editor.align(sel(a), 'left') },
   { id: 'align-hcenter', label: 'Align horizontal centres', group: 'Layout', keywords: 'center', run: (a) => a.editor.align(sel(a), 'hcenter') },
   { id: 'align-right', label: 'Align right edges', group: 'Layout', run: (a) => a.editor.align(sel(a), 'right') },
@@ -164,6 +169,12 @@ export function installKeyboard(app: App): () => void {
       return;
     }
     if (editable) return;
+    // The radial menu takes the keys while open (board hotkeys are inactive meanwhile).
+    const radial = app.hands.radial;
+    if (radial.isOpen && !closing) {
+      if (radial.key(k, e.shiftKey)) e.preventDefault();
+      return;
+    }
     const inDialog =
       !closing && e.target instanceof Element && !!e.target.closest('[role="dialog"],[role="menu"],[role="alertdialog"],[role="listbox"]');
 
@@ -230,6 +241,12 @@ export function installKeyboard(app: App): () => void {
         id = 'delete';
         break;
       case 'Escape':
+        // Select mode ends first (the selection is kept), then Esc deselects.
+        if (ed.selectMode) {
+          e.preventDefault();
+          ed.setSelectMode(false);
+          return;
+        }
         id = 'deselect';
         break;
       case '0':
@@ -268,6 +285,7 @@ export function installKeyboard(app: App): () => void {
         else if (lower === 'l') id = 'lock';
         else if (lower === 'g') id = 'grayscale';
         else if (lower === 'p') id = 'pause';
+        else if (lower === 'r' && !e.shiftKey) id = 'radial';
         else if (lower === 'c') id = e.shiftKey ? 'crop' : 'camera';
         else if (lower === 'a' && e.shiftKey) id = 'arrange';
         else if (lower === 's' && e.shiftKey) id = 'snap';

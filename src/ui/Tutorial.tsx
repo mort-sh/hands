@@ -104,6 +104,41 @@ const CARDS: { id: string; title: string; body: ReactNode; art: ReactNode }[] = 
     ),
   },
   {
+    id: 'buttons',
+    title: 'Use the buttons',
+    body: 'Point at any button and pinch to press it; overshoot the screen edge to reach the bars. Menus, lists and sliders work too.',
+    art: (
+      <Art>
+        <rect x={18} y={8} width={76} height={20} rx={6} className="fill-muted stroke-foreground/35" />
+        <rect x={26} y={12} width={14} height={12} rx={2} className="fill-foreground/20" />
+        <rect x={49} y={12} width={14} height={12} rx={2} className="fill-foreground/20" />
+        <rect x={72} y={12} width={14} height={12} rx={2} className="fill-foreground/20" />
+        <rect x={46} y={9.5} width={20} height={17} rx={4} fill="none" strokeWidth={1.75} className="tut-press stroke-primary" />
+        <Skeleton pose="open" x={46} y={54} s={17} className="tut-open" />
+        <Skeleton pose="pinch" x={46} y={54} s={17} className="tut-pinched text-primary" />
+      </Art>
+    ),
+  },
+  {
+    id: 'radial',
+    title: 'Hold for the menu',
+    body: 'Pinch and hold still until a ring of actions opens at your hand. Move onto one, rest until it fills, then let go.',
+    art: (
+      <Art>
+        <g className="tut-menu">
+          <circle cx={62} cy={28} r={20} fill="none" strokeWidth={10} className="stroke-foreground/15" />
+          {[60, 120, 180, 240, 300].map((a) => (
+            <circle key={a} cx={62 + 20 * Math.sin((a * Math.PI) / 180)} cy={28 - 20 * Math.cos((a * Math.PI) / 180)} r={2.6} className="fill-foreground/45" />
+          ))}
+          <circle cx={62} cy={8} r={5.5} className="tut-pick fill-primary" />
+        </g>
+        <g className="tut-reach text-primary">
+          <Skeleton pose="pinch" x={52} y={48} s={16} />
+        </g>
+      </Art>
+    ),
+  },
+  {
     id: 'two-hands',
     title: 'Two hands: zoom, scale, rotate',
     body: 'Pinch with both hands: pull apart to zoom, or on an image to scale and twist it.',

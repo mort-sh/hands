@@ -69,7 +69,59 @@ export interface ItemState {
   sourceHeight?: number
 }
 
-export type GestureMode = 'idle' | 'hover' | 'pan' | 'move' | 'oneHandZoom' | 'twoHandCanvas' | 'twoHandItems'
+export type GestureMode =
+  | 'idle' | 'hover' | 'pan' | 'move' | 'oneHandZoom' | 'twoHandCanvas' | 'twoHandItems'
+  /** TEST_API §12.1 */
+  | 'radial' | 'scrub' | 'marquee' | 'crop'
+
+/** TEST_API §12.1 */
+export type CursorState =
+  | 'idle' | 'item' | 'chrome' | 'target' | 'pressed' | 'hold' | 'move' | 'pan' | 'zoom' | 'two'
+  | 'radial' | 'scrub' | 'marquee' | 'crop' | 'lost' | 'paused'
+
+export interface DragState {
+  source: 'hand' | 'pointer'
+  kind: 'move' | 'resize' | 'twoHand' | 'marquee'
+  ids: string[]
+  grabCursorWorld: { x: number; y: number }
+  cursorWorld: { x: number; y: number }
+  unsnapped: { dx: number; dy: number; scale: number; rotation: number }
+  snapOffset: { x: number; y: number }
+  snapOffsetPx: { x: number; y: number }
+  /** times this drag was resumed after a short release (§12.3.1) */
+  resumed: number
+}
+
+export interface RadialSlice { id: string; label: string; kind: 'command' | 'scrub' | 'submenu' | 'drag'; enabled: boolean; angle: number }
+export type ScrubId = 'opacity' | 'rotate' | 'scale' | 'zoom'
+export interface RadialState {
+  context: 'item' | 'canvas'
+  level: 1 | 2
+  parent: string | null
+  phase: 'marking' | 'click' | 'scrubbing' | 'scrub-latched'
+  source: 'hand' | 'mouse' | 'touch' | 'keyboard'
+  centre: { x: number; y: number }
+  origin: { x: number; y: number }
+  slices: RadialSlice[]
+  highlighted: string | null
+  /** hand marking only: the highlighted slice once it has dwelt armMs (§12.4.3) */
+  armed: string | null
+  targets: string[]
+  scrub: null | { id: ScrubId; input: 'horizontal' | 'twist' | 'dial' | 'keys'; start: number; value: number }
+}
+
+export interface HandUiState {
+  handId: number | null
+  over: boolean
+  target: { testid: string | null; role: string; name: string } | null
+  pressed: boolean
+  captured: boolean
+  scrolling: boolean
+  modal: boolean
+  dwell: number | null
+}
+
+export interface ChromeTarget { testid: string | null; role: string; name: string; layer: 'base' | 'popper' | 'modal'; rect: { x: number; y: number; width: number; height: number } }
 export type TrackerStatus = 'idle' | 'loading-model' | 'starting-camera' | 'tracking' | 'no-hands' | 'paused' | 'error'
 export type TrackerErrorCode =
   | 'permission-denied' | 'no-camera' | 'camera-in-use' | 'camera-disconnected'
@@ -91,6 +143,15 @@ export interface HandState {
   rawCursor: { x: number; y: number }
   hoverItemId: string | null
   score: number
+  /** TEST_API §12.1 */
+  uiCursor: { x: number; y: number }
+  cursorState: CursorState
+  aim: { x: number; y: number } | null
+  radialHold: number | null
+  uiCaptured: boolean
+  twist: number
+  /** text drawn under the cursor (§12.8) */
+  hint: string | null
 }
 
 export interface AppState {
@@ -120,13 +181,24 @@ export interface AppState {
   boardId: string
   /** guides currently shown (TEST_API §11.3); [] when none */
   snap: SnapGuide[]
+  /** TEST_API §12.1 */
+  drag: DragState | null
+  /** open regrab window (§12.3.1): which hand may resume the drag, until frame time (ms) */
+  regrab: { handId: number; until: number } | null
+  radial: RadialState | null
+  handUi: HandUiState
+  selectMode: boolean
+  motion: { kind: 'none' | 'inertia' | 'flight'; vx: number; vy: number }
+  autoPan: { x: number; y: number }
+  cropHandles: Array<{ id: 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'; x: number; y: number }> | null
+  dock: { visible: boolean; hover: 'delete' | 'duplicate' | 'back' | null; armed: boolean }
 }
 
 export interface Tuning {
   smoothing: { enabled: boolean; minCutoff: number; beta: number; dCutoff: number }
   predictionMs: number
   /** pinch v2 (TEST_API §11.1) */
-  pinch: { enter: number; release: number; exit: number; releaseMs: number }
+  pinch: { enter: number; release: number; exit: number; releaseMs: number; minTrackMs: number }
   tap: { maxMs: number; maxMovePx: number }
   lostGraceMs: number
   minConfidence: number
@@ -142,6 +214,19 @@ export interface Tuning {
   dominantHand: 'either' | 'Left' | 'Right'
   /** TEST_API §11.3 */
   snap: { enabled: boolean; thresholdPx: number; handThresholdPx: number; spacing: boolean }
+  /** TEST_API §12 */
+  handUi: { enabled: boolean; magnetPx: number; clickSlopPx: number; scrollSlopPx: number; steadyPinch: boolean; dwellMs: number; hints: boolean }
+  radial: {
+    enabled: boolean; mouse: boolean; holdMs: number; holdMovePx: number; ringDelayMs: number; deadZonePx: number; pushPx: number
+    escapePx: number; armMs: number; armMovePx: number; rotateInput: 'twist' | 'dial'
+  }
+  kinetic: { enabled: boolean; decayMs: number; minSpeed: number }
+  autoPan: { enabled: boolean; edgePx: number; pointerEdgePx: number; maxSpeed: number; delayMs: number }
+  doublePinch: { enabled: boolean; maxGapMs: number; maxDistPx: number }
+  twoHand: { joinMs: number; minTrackMs: number }
+  dock: { enabled: boolean; armMs: number }
+  regrab: { enabled: boolean; windowMs: number; radiusPx: number; minSpeed: number }
+  pinchLostGraceMs: number
 }
 export type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K] }
 
@@ -200,6 +285,12 @@ export interface HandsHook {
   setSimulateHand(on: boolean): Promise<void>
   setHud(on: boolean): void
   triggerRenderError(message?: string): void
+  /** TEST_API §12.11 */
+  getChromeTargets(): ChromeTarget[]
+  listRadial(context: 'item' | 'canvas', parent?: string): RadialSlice[]
+  openRadial(opts?: { x?: number; y?: number; context?: 'item' | 'canvas' }): void
+  setMotionClock(mode: 'real' | 'manual'): void
+  advanceMotion(ms: number): void
 }
 
 declare global {

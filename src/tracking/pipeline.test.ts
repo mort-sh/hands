@@ -3,6 +3,7 @@ import { PINCH_MIN_REACH, type RawHandInput } from './landmarks';
 import { HandPipeline, PinchLatch } from './pipeline';
 import { generateLandmarks, type SyntheticHand } from './synthetic';
 import { cloneTuning, DEFAULT_TUNING, type Tuning } from './tuning';
+import { legacyTiming } from './legacyTiming';
 
 const P = DEFAULT_TUNING.pinch; // enter 0.22, release 0.07, exit 0.32, releaseMs 15
 
@@ -192,7 +193,7 @@ describe('HandPipeline', () => {
   let tuning: Tuning;
   let pipe: HandPipeline;
   beforeEach(() => {
-    tuning = cloneTuning(DEFAULT_TUNING);
+    tuning = legacyTiming(cloneTuning(DEFAULT_TUNING));
     pipe = new HandPipeline({ viewportWidth: 1000, viewportHeight: 800, aspect: 4 / 3, tuning });
   });
 
@@ -379,5 +380,77 @@ describe('HandPipeline', () => {
     pipe.clear();
     expect(pipe.activeCount()).toBe(0);
     expect(pipe.tracks.every((t) => t.lost && !t.index.engaged)).toBe(true);
+  });
+});
+
+describe('HandPipeline §12 (default timings)', () => {
+  let tuning: Tuning;
+  let pipe: HandPipeline;
+  beforeEach(() => {
+    tuning = cloneTuning(DEFAULT_TUNING);
+    tuning.smoothing.enabled = false;
+    pipe = new HandPipeline({ viewportWidth: 1000, viewportHeight: 800, aspect: 4 / 3, tuning });
+  });
+  const frame = (t: number, ...hands: SyntheticHand[]) =>
+    pipe.process(t, hands.map((h) => ({ handedness: h.handedness, score: 0.95, landmarks: generateLandmarks(h, pipe.ctx) })), 4 / 3);
+  const R = (pose: SyntheticHand['pose'], x: number, y: number): SyntheticHand => ({ handedness: 'Right', pose, x, y });
+  const track = () => pipe.tracks.find((tr) => tr.active)!;
+
+  it('a new track cannot pinch for pinch.minTrackMs, then engages where the hand is', () => {
+    frame(0, R('pinch', 300, 300));
+    expect(track().index.engaged).toBe(false);
+    frame(66, R('pinch', 310, 300));
+    expect(track().index.engaged).toBe(false);
+    frame(100, R('pinch', 320, 300));
+    expect(track().index.down).toBe(true);
+    expect(track().index.startX).toBeCloseTo(320, 3);
+  });
+
+  it('a pinching hand survives pinchLostGraceMs of missing frames; a hovering one only lostGraceMs', () => {
+    frame(0, R('open', 300, 300));
+    frame(120, R('pinch', 300, 300));
+    expect(track().index.engaged).toBe(true);
+    frame(400);
+    expect(track().active).toBe(true);
+    frame(521);
+    expect(pipe.tracks.some((tr) => tr.active)).toBe(false);
+    frame(600, R('open', 300, 300));
+    frame(760);
+    expect(pipe.tracks.some((tr) => tr.active)).toBe(false);
+  });
+
+  it('steady pinch: the closing jump is cancelled at the aim point and absorbed only by motion', () => {
+    frame(0, R('open', 500, 400));
+    frame(120, R('open', 500, 400));
+    frame(153, R('pinch', 510, 400)); // the fingers closed and pulled the anchor 10 px
+    const tr = track();
+    expect(tr.index.down).toBe(true);
+    expect([tr.aimX, tr.aimY]).toEqual([expect.closeTo(500, 3), expect.closeTo(400, 3)]);
+    expect(tr.x).toBeCloseTo(500, 3);
+    frame(186, R('pinch', 510, 400)); // still: offset kept
+    expect(tr.x).toBeCloseTo(500, 3);
+    frame(219, R('pinch', 530, 400)); // 20 px of motion absorbs half of it
+    expect(tr.x).toBeCloseTo(525, 3);
+    frame(252, R('open', 530, 400));
+    frame(285, R('open', 530, 400));
+    expect(tr.index.engaged).toBe(false);
+    expect(tr.x).toBeCloseTo(525, 3); // the release frame still shows the drop position
+    frame(318, R('open', 530, 400));
+    expect(tr.x).toBeCloseTo(530, 3); // offset gone once the hand is open
+  });
+
+  it('a jump larger than a closing jump is real motion: aim and cursor stay where the pinch closed', () => {
+    frame(0, R('open', 500, 400));
+    frame(120, R('open', 500, 400));
+    frame(153, R('pinch', 540, 400));
+    const tr = track();
+    expect([tr.aimX, tr.x]).toEqual([expect.closeTo(540, 3), expect.closeTo(540, 3)]);
+  });
+
+  it('uiCursor is the cursor clamped to the viewport; cursor itself is not clamped', () => {
+    frame(0, R('open', -40, 900));
+    const tr = track();
+    expect(tr.x).toBeCloseTo(-40, 3);
+    expect([tr.uiX, tr.uiY]).toEqual([0, 799]);
   });
 });

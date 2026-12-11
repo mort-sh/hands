@@ -50,7 +50,7 @@ export default defineConfig<HandsOptions>({
     baseURL: BASE_URL,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
-    video: 'retain-on-failure',
+    video: process.env.E2E_VIDEO ? 'retain-on-failure' : 'off', // videos are large: opt in with E2E_VIDEO=1 (traces are enough to triage)
     viewport: { width: 1280, height: 800 },
     appQuery: SYNTH,
   },

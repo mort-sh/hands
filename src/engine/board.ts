@@ -156,6 +156,8 @@ export class Board {
   version = 0;
   /** Bumped when the set of items, their order or the selection changes (coarse UI state). */
   structureVersion = 0;
+  /** Bumped when the selection changes. */
+  selectionVersion = 0;
 
   get size(): number {
     return this.items.size;
@@ -249,6 +251,7 @@ export class Board {
     }
     this.version++;
     this.structureVersion++;
+    this.selectionVersion++;
   }
 
   toggleSelected(id: string): void {

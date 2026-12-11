@@ -685,10 +685,10 @@ test.describe('toggling and persistence', () => {
     expect(await enabled()).toBe(true)
     await page.keyboard.press('Shift+S')
     await expect.poll(enabled).toBe(false)
-    await expect(page.locator(TOAST).filter({ hasText: /Snapping off/i }).first()).toBeVisible()
+    await expect(page.getByTestId('toast-snap-toggle').filter({ hasText: /Snapping off/i })).toBeVisible()
     await page.keyboard.press('Shift+S')
     await expect.poll(enabled).toBe(true)
-    await expect(page.locator(TOAST).filter({ hasText: /Snapping on/i }).first()).toBeVisible()
+    await expect(page.getByTestId('toast-snap-toggle').filter({ hasText: /Snapping on/i })).toBeVisible()
   })
 
   test('the command palette entry cmd-snap toggles it, shows the toast, and the choice persists across reload', async ({ app, page }) => {
@@ -699,7 +699,7 @@ test.describe('toggling and persistence', () => {
     await expect(page.getByTestId('cmd-snap')).toBeVisible()
     await page.getByTestId('cmd-snap').click()
     await expect.poll(enabled).toBe(false)
-    await expect(page.locator(TOAST).filter({ hasText: /Snapping off/i }).first()).toBeVisible()
+    await expect(page.getByTestId('toast-snap-toggle').filter({ hasText: /Snapping off/i })).toBeVisible()
     await app.reload()
     expect(await enabled(), 'persisted').toBe(false)
     await page.keyboard.press('ControlOrMeta+k')

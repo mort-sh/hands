@@ -4,7 +4,7 @@ import { test, expect } from '../lib/fixtures'
 import { TID } from '../lib/testids'
 import type { Page } from '@playwright/test'
 
-const CARDS = ['add-images', 'camera', 'cursor', 'pinch', 'two-hands', 'poses', 'snapping']
+const CARDS = ['add-images', 'camera', 'cursor', 'pinch', 'buttons', 'radial', 'two-hands', 'poses', 'snapping'] // §12.13: 9 cards (buttons + radial are new)
 const HELP_TAB = 'hands.helpTab'
 
 const activeTid = (page: Page) => page.evaluate(() => (document.activeElement as HTMLElement | null)?.getAttribute('data-testid') ?? (document.activeElement === document.body ? '<body>' : document.activeElement?.tagName ?? null))
@@ -85,10 +85,10 @@ test.describe('help sheet: tutorial tab', () => {
     await tabSelected(page, 'reference')
   })
 
-  test('7 tutorial cards in the documented order, each with a heading, copy and an aria-hidden SVG illustration', async ({ page }) => {
+  test('M3: 9 tutorial cards in the documented order, each with a heading, copy and an aria-hidden SVG illustration', async ({ page }) => {
     await page.keyboard.press('?')
     const cards = page.getByTestId('tutorial-card')
-    await expect(cards).toHaveCount(7)
+    await expect(cards).toHaveCount(9)
     expect(await cards.evaluateAll((els) => els.map((e) => e.getAttribute('data-card')))).toEqual(CARDS)
     for (const [i, id] of CARDS.entries()) {
       const c = cards.nth(i)

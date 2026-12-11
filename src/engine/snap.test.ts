@@ -243,3 +243,27 @@ describe('two-hand similarity', () => {
     expect(aabb(m).x).toBeCloseTo(50, 9);
   });
 });
+
+describe('resize snap on elongated items (§12.3.5)', () => {
+  it('never moves either far edge more than the release distance away from the unsnapped size', () => {
+    // A 1:4 tall item resized about its top-left corner; candidate lines everywhere on x.
+    for (let i = 0; i < 20; i++) add(400 + i * 7, 700 + (i % 3) * 5, 2, 2);
+    const m = add(150, 300, 100, 400); // x 100..200, y 100..500 → pivot (100, 100)
+    ed.select([m]);
+    ed.beginTransaction('Scale');
+    session.start([m], 'pointer', 'resize');
+    const R = 6 * 1.5;
+    let snaps = 0;
+    for (let s = 1; s <= 4; s += 0.003) {
+      session.scaleAbout(100, 100, s, 0.02);
+      const it = ed.board.get(m)!;
+      // Far edges: x = 100 + 100·k, y = 100 + 400·k; unsnapped k = s.
+      const k = it.scale;
+      expect(Math.abs((k - s) * 100)).toBeLessThanOrEqual(R + 1e-9);
+      expect(Math.abs((k - s) * 400)).toBeLessThanOrEqual(R + 1e-9);
+      expect(session.resizeOy).toBeCloseTo((k - s) * 400, 9);
+      if (k !== s) snaps++;
+    }
+    expect(snaps).toBeGreaterThan(0);
+  });
+});

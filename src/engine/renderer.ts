@@ -1,4 +1,5 @@
 import type { HandTrack } from '../tracking/pipeline';
+import type { HandLayer } from './handLayer';
 import type { Item } from './board';
 import { visibleSource } from './board';
 import type { Editor } from './editor';
@@ -49,7 +50,6 @@ export interface View {
 const tmpRect: Rect = { x: 0, y: 0, width: 0, height: 0 };
 /** How far alignment guides are drawn past the aligned items, CSS px (drawing only). */
 const GUIDE_EXTEND_PX = 14;
-const FLASH_MS = 380;
 
 /**
  * Draws items (z-ordered) for a view. Shared by the live renderer and PNG export. Picks a mip level
@@ -148,14 +148,15 @@ export class Renderer {
   /** Called after each drawn frame with the frame time. */
   onFrame: ((now: number) => void) | null = null;
   /** Runs at the start of every display frame, before the dirty check (hand upsampling). */
-  beforeFrame: (() => void) | null = null;
+  beforeFrame: ((now: number) => void) | null = null;
   private readonly frame = createSelectionFrame();
   private readonly cropPts = new Float64Array(16);
   private readonly supportsFilter: boolean;
   private contextLost = false;
   private running = false;
-  private flashUntil = 0;
   private readonly view: View = { x: 0, y: 0, zoom: 1, width: 1, height: 1 };
+  /** Hand cursors (their own canvas above the chrome); drawn in the same frame. */
+  handLayer: HandLayer | null = null;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -197,6 +198,7 @@ export class Renderer {
       this.canvas.height = h;
     }
     this.editor.setViewport(cssW, cssH);
+    this.handLayer?.resize(cssW, cssH, dpr);
     this.invalidate();
   }
 
@@ -219,9 +221,9 @@ export class Renderer {
 
   /** One frame: advance camera motion, draw if dirty. Returns true if drawn. */
   tick(now: number): boolean {
-    this.beforeFrame?.();
+    this.beforeFrame?.(now);
     const ed = this.editor;
-    ed.motion.tick(now);
+    if (!ed.motion.manual) ed.motion.tick(now);
     this.rafFrames++;
     if (now - this.fpsT0 >= 1000) {
       this.renderFps = (this.frames * 1000) / (now - this.fpsT0);
@@ -230,27 +232,29 @@ export class Renderer {
       this.rafFrames = 0;
       this.fpsT0 = now;
     }
-    if (
-      this.lastBoardV === ed.board.version &&
-      this.lastCamV === ed.camera.version &&
-      this.lastOverlayV === this.overlay.version &&
-      this.lastEdOverlayV === ed.overlayVersion &&
-      this.lastImagesV === this.imagesVersion &&
-      now > this.flashUntil
-    )
-      return false;
-    this.lastBoardV = ed.board.version;
-    this.lastCamV = ed.camera.version;
-    this.lastOverlayV = this.overlay.version;
-    this.lastEdOverlayV = ed.overlayVersion;
-    this.lastImagesV = this.imagesVersion;
+    const boardDirty =
+      this.lastBoardV !== ed.board.version ||
+      this.lastCamV !== ed.camera.version ||
+      this.lastOverlayV !== this.overlay.version ||
+      this.lastEdOverlayV !== ed.overlayVersion ||
+      this.lastImagesV !== this.imagesVersion;
     const t0 = performance.now();
-    this.draw(now);
+    if (boardDirty) {
+      this.lastBoardV = ed.board.version;
+      this.lastCamV = ed.camera.version;
+      this.lastOverlayV = this.overlay.version;
+      this.lastEdOverlayV = ed.overlayVersion;
+      this.lastImagesV = this.imagesVersion;
+      this.draw(now);
+    }
+    // Cursor-only changes redraw just the hand layer, never the board.
+    const handsDrawn = this.handLayer?.tick(now) ?? false;
+    if (!boardDirty && !handsDrawn) return false;
     const t1 = performance.now();
-    this.images.enforceBudget(t1);
+    if (boardDirty) this.images.enforceBudget(t1);
     this.frames++;
     this.perf.drawn(t1, t1 - t0);
-    this.onFrame?.(now);
+    if (boardDirty) this.onFrame?.(now);
     return true;
   }
 
@@ -289,7 +293,22 @@ export class Renderer {
       ctx.lineWidth = 1;
       ctx.strokeRect(m.x + 0.5, m.y + 0.5, m.width, m.height);
     }
-    this.drawHands(ctx, now);
+    if (ed.handMarqueeOn) {
+      const hm = ed.handMarquee;
+      const x0 = (Math.min(hm.x0, hm.x1) - cam.x) * cam.zoom;
+      const y0 = (Math.min(hm.y0, hm.y1) - cam.y) * cam.zoom;
+      const w = Math.abs(hm.x1 - hm.x0) * cam.zoom;
+      const h = Math.abs(hm.y1 - hm.y0) * cam.zoom;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = THEME.accentSoft;
+      ctx.fillRect(x0, y0, w, h);
+      ctx.strokeStyle = THEME.accent;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([5, 4]);
+      ctx.strokeRect(x0 + 0.5, y0 + 0.5, w, h);
+      ctx.setLineDash([]);
+    }
+    // Hand cursors are drawn on the hand layer (above the chrome), not here.
   }
 
   /**
@@ -479,119 +498,6 @@ export class Renderer {
       const corner = i % 2 === 0;
       const r = corner ? 5 : 4;
       ctx.fillRect(p[i * 2]! - r, p[i * 2 + 1]! - r, r * 2, r * 2);
-    }
-  }
-
-  private drawHands(ctx: CanvasRenderingContext2D, now: number): void {
-    const hands = this.overlay.hands;
-    const ed = this.editor;
-    const paused = this.overlay.paused;
-    const mode = ed.gestureMode;
-    if (mode === 'twoHandCanvas' || mode === 'twoHandItems') {
-      let ax = Number.NaN;
-      let ay = Number.NaN;
-      for (const tr of hands) {
-        if (!tr.active || !tr.index.engaged) continue;
-        if (Number.isNaN(ax)) {
-          ax = tr.x;
-          ay = tr.y;
-        } else {
-          ctx.strokeStyle = THEME.accent;
-          ctx.globalAlpha = 0.45;
-          ctx.lineWidth = 1.5;
-          ctx.setLineDash([2, 6]);
-          ctx.beginPath();
-          ctx.moveTo(ax, ay);
-          ctx.lineTo(tr.x, tr.y);
-          ctx.stroke();
-          ctx.setLineDash([]);
-          ctx.globalAlpha = 1;
-        }
-      }
-    }
-    for (const tr of hands) {
-      if (!tr.active) continue;
-      // Freshest sample: tr.x/tr.y are written by the frame that arrived most recently.
-      const x = tr.x;
-      const y = tr.y;
-      const pinch = tr.index.engaged && !tr.index.pending;
-      const zoom = tr.middle.engaged && !tr.middle.pending;
-      const grabbing = mode === 'pan' && tr.shape === 'fist' && tr.poseFired;
-      const faded = !tr.present || paused;
-      ctx.globalAlpha = faded ? 0.45 : 1;
-      ctx.fillStyle = 'rgba(8, 10, 14, 0.35)';
-      ctx.beginPath();
-      ctx.arc(x, y, pinch ? 12 : 17, 0, Math.PI * 2);
-      ctx.fill();
-      if ((pinch || grabbing) && !paused) {
-        ctx.fillStyle = THEME.accent;
-        ctx.beginPath();
-        ctx.arc(x, y, grabbing ? 9 : 7, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = THEME.accent;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(x, y, grabbing ? 14 : 11, 0, Math.PI * 2);
-        ctx.stroke();
-      } else if (zoom && !paused) {
-        ctx.strokeStyle = THEME.accent;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(x, y, 11, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.moveTo(x - 4, y - 16);
-        ctx.lineTo(x, y - 20);
-        ctx.lineTo(x + 4, y - 16);
-        ctx.moveTo(x - 4, y + 16);
-        ctx.lineTo(x, y + 20);
-        ctx.lineTo(x + 4, y + 16);
-        ctx.stroke();
-      } else {
-        ctx.strokeStyle = paused ? THEME.cursorDim : THEME.cursor;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(x, y, 14, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.fillStyle = paused ? THEME.cursorDim : THEME.cursor;
-        ctx.beginPath();
-        ctx.arc(x, y, 2, 0, Math.PI * 2);
-        ctx.fill();
-        if (tr.index.pending) {
-          ctx.strokeStyle = THEME.accent;
-          ctx.beginPath();
-          ctx.arc(x, y, 14, -Math.PI / 2, Math.PI / 2);
-          ctx.stroke();
-        }
-      }
-      // Hold-to-confirm ring for pose actions.
-      if (tr.posePending && !tr.poseFired && tr.poseProgress > 0) {
-        ctx.globalAlpha = 1;
-        ctx.strokeStyle = 'rgba(141, 180, 255, 0.25)';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(x, y, 22, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.strokeStyle = THEME.accent;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.arc(x, y, 22, -Math.PI / 2, -Math.PI / 2 + tr.poseProgress * Math.PI * 2);
-        ctx.stroke();
-        ctx.lineCap = 'butt';
-      }
-      const since = now - tr.poseFiredAtWall;
-      if (since >= 0 && since < FLASH_MS) {
-        const u = since / FLASH_MS;
-        ctx.globalAlpha = (1 - u) * 0.9;
-        ctx.strokeStyle = THEME.accent;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        // Reduced motion: the confirm flash fades in place instead of expanding.
-        ctx.arc(x, y, this.editor.motion.reducedMotion ? 26 : 22 + u * 18, 0, Math.PI * 2);
-        ctx.stroke();
-        this.flashUntil = Math.max(this.flashUntil, tr.poseFiredAtWall + FLASH_MS);
-      }
-      ctx.globalAlpha = 1;
     }
   }
 

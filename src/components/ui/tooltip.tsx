@@ -21,10 +21,25 @@ function Tooltip({
   return <TooltipPrimitive.Root data-slot="tooltip" {...props} />
 }
 
+/**
+ * Opens on hover, and on focus only when the keyboard was used last (`html[data-modality]`): focus
+ * that a menu or dialog hands back to its opener after a mouse or hand interaction must not pop a
+ * tooltip that then stays until the next blur.
+ */
 function TooltipTrigger({
+  onFocus,
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Trigger>) {
-  return <TooltipPrimitive.Trigger data-slot="tooltip-trigger" {...props} />
+  return (
+    <TooltipPrimitive.Trigger
+      data-slot="tooltip-trigger"
+      onFocus={(e) => {
+        onFocus?.(e)
+        if (document.documentElement.dataset.modality !== "keyboard") e.preventDefault()
+      }}
+      {...props}
+    />
+  )
 }
 
 function TooltipContent({

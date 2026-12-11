@@ -78,6 +78,18 @@ const PINCH_GESTURES: { name: string; how: string }[] = [
   { name: 'Zoom, one hand', how: 'Pinch thumb + middle finger, move up to zoom in, down to zoom out.' },
   { name: 'Zoom, two hands', how: 'Pinch with both hands on empty space and pull apart or together.' },
   { name: 'Scale & rotate', how: 'Pinch both hands on an image (or with a selection) and stretch or twist.' },
+  { name: 'Pinch a button', how: 'Point at any button, tab or menu item and pinch to press it.' },
+  { name: 'Pinch-drag a slider or list', how: 'Pinch on it and move to drag / scroll it.' },
+  { name: 'Pinch and hold still', how: 'Half a second opens the radial menu at your hand. Move onto an action, rest until it fills, let go.' },
+  { name: 'Double pinch', how: 'Two quick pinches: zoom to image / fit all on empty space.' },
+  { name: 'Drag to the screen edge', how: 'While moving an image or drawing a selection box: scroll the board.' },
+  { name: 'Drop on the toolbar', how: 'While dragging, the toolbar turns into targets. Rest on one, then let go to delete, duplicate, send back.' },
+];
+
+const MOUSE_GESTURES: { name: string; how: string }[] = [
+  { name: 'Hold right button', how: 'radial menu' },
+  { name: 'Long-press (touch)', how: 'radial menu' },
+  { name: 'Double-click empty space', how: 'fit all' },
 ];
 
 const POSE_NAME: Record<ActionPose, string> = {
@@ -96,7 +108,7 @@ function poseActionLabel(a: string): string {
 export type HelpTab = 'tutorial' | 'reference';
 
 const HELP_TEXT: Record<HelpTab, { title: string; description: string; region: string }> = {
-  tutorial: { title: 'Tutorial', description: 'Seven steps from an empty board to working with your hands.', region: 'Tutorial' },
+  tutorial: { title: 'Tutorial', description: 'Nine steps from an empty board to working with your hands.', region: 'Tutorial' },
   reference: {
     title: 'Shortcuts & gestures',
     description: `Mouse: drag empty space to select, Space-drag or middle/right-drag to pan, wheel or pinch to zoom, right-click for more. Hold ${MOD} while dragging to place without snapping.`,
@@ -169,6 +181,17 @@ export function HelpSheet({
                       ))}
                     </dl>
                     <p className="mt-2 text-xs text-muted-foreground">Remap poses in Hand & gesture settings.</p>
+                  </div>
+                  <div>
+                    <h3 className="mb-2 text-sm font-medium">Mouse & touch</h3>
+                    <dl className="flex flex-col gap-1.5 text-sm">
+                      {MOUSE_GESTURES.map((g) => (
+                        <div key={g.name} className="flex justify-between gap-4">
+                          <dt>{g.name}</dt>
+                          <dd className="text-right text-muted-foreground">{g.how}</dd>
+                        </div>
+                      ))}
+                    </dl>
                   </div>
                 </section>
                 <section aria-label="Keyboard shortcuts" className="gap-8 lg:columns-2">

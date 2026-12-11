@@ -99,6 +99,7 @@ export default function PerfHud({ onClose }: { onClose: () => void }) {
                 cells.current[k] = el;
               }}
               data-testid={`hud-${k}`}
+              data-hand-static=""
               className="truncate text-right text-foreground"
             >
               –

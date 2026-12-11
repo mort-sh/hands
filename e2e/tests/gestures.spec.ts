@@ -3,6 +3,7 @@ import { garbageRawHands, makeRawHand } from '../lib/raw-hand'
 import { byId, dist, layoutOf, rad, screenCentre, seedThree, undoToLayout } from '../lib/scene'
 import { expectCameraNear, expectItemNear, expectWorldPointFixed, historyDepth, screenToWorld, stateViolations } from '../lib/state'
 import { TID } from '../lib/testids'
+import { HAND_PRODUCT } from '../lib/fixtures'
 import type { App } from '../lib/fixtures'
 import type { Pose } from '../lib/types'
 
@@ -120,7 +121,7 @@ test.describe('gestures (synthetic input)', () => {
       const trace = await h.playRecorded(h.hold(2000))
       const d = trace.map((s) => dist(s.cursors[0]!, { x: 600, y: 500 }))
       expect(d[0]!, 'filter lags behind the jump on the first frame').toBeGreaterThan(1)
-      for (let i = 1; i < d.length; i++) expect(d[i]!, `distance non-increasing at frame ${i}`).toBeLessThanOrEqual(d[i - 1]! + 1e-9)
+      for (let i = 1; i < d.length; i++) expect(d[i]!, `distance non-increasing at frame ${i}`).toBeLessThanOrEqual(d[i - 1]! + 1e-4) // 1e-4 px: float32 landmark rounding (see above) — the new active area has a ~3× gain, so the converged tail jitters at ~1e-5
       expect(d.at(-1)!, 'converged after 2 s').toBeLessThan(1)
     })
   })
@@ -350,12 +351,16 @@ test.describe('gestures (synthetic input)', () => {
       await expectItemNear(app.page, ids.a, { x: a.x + 60, y: a.y + 90, scale: 1 }, { pos: 0.5 })
     })
 
-    test('with a selection, two hands on empty space transform the selected items', async ({ app }) => {
+    test('with a selection but both pinches on empty space the canvas zooms and the selection is left alone (§12.12.4: only a pinch that started on an item targets items)', async ({ app }) => {
       await select(app, [ids.a])
-      await app.hands.twoHand({ center: free, spread: [120, 240], ms: 400 })
+      await app.hands.twoHand({ center: free, spread: [120, 240], ms: 400, release: false })
+      expect(await mode(app)).toBe('twoHandCanvas')
+      await app.hands.dropHand(undefined, 2)
+      await app.hands.noHands(300)
       const it = await item(app, ids.a)
-      expect(it.scale).toBeCloseTo(2, 2)
-      await expectCameraNear(app.page, { zoom: 1 }, { zoom: 0.001 })
+      expect(it.scale).toBe(1)
+      expect([it.x, it.y]).toEqual([ids.pos.a.x, ids.pos.a.y])
+      await expectCameraNear(app.page, { zoom: 2 }, { zoom: 0.01 })
     })
 
     test('releasing one hand continues as a one-hand drag (items: twoHandItems → move) on that same frame; one undo step', async ({ app }) => {
@@ -635,7 +640,8 @@ test.describe('gestures (synthetic input)', () => {
     for (const seed of [11, 2024, 90210]) {
       test(`seeded gesture fuzz (seed ${seed}) keeps every invariant`, async ({ app, page }) => {
         test.setTimeout(180_000)
-        await page.evaluate(() => window.__hands.setTuning({ smoothing: { enabled: true }, snap: { enabled: true } })) // invariants must hold with snapping ON
+        // the fuzz runs on PRODUCT defaults (every §12 hand feature on, snapping on, smoothing on): the invariants must hold with all of them
+        await page.evaluate((p) => window.__hands.setTuning({ ...p, smoothing: { enabled: true }, snap: { enabled: true } }), HAND_PRODUCT)
         const v = app.viewport()
         const violations: string[] = []
         const log = await app.hands.fuzz({
@@ -644,7 +650,7 @@ test.describe('gestures (synthetic input)', () => {
             const s = await app.state()
             for (const m of stateViolations(s)) violations.push(`step ${i} (${what}): ${m}`)
             if (s.camera.zoom < 0.02 - 1e-9 || s.camera.zoom > 32 + 1e-9) violations.push(`step ${i} (${what}): zoom out of bounds ${s.camera.zoom}`)
-            if (s.items.length !== 3) violations.push(`step ${i} (${what}): item count ${s.items.length}`)
+            // (the old "exactly 3 items" invariant is gone: with radial duplicate / delete and the drag dock, gestures can add and remove items; history still unwinds below)
           },
         })
         expect(violations, `fuzz log tail: ${log.slice(-8).join(' | ')}`).toEqual([])

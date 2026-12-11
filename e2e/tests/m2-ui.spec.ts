@@ -2,6 +2,7 @@ import { test, expect } from '../lib/fixtures'
 import { anchorToCursor } from '../lib/cursor'
 import { byId, seedThree } from '../lib/scene'
 import { TID } from '../lib/testids'
+import { walkTour } from '../lib/tour'
 import type { App } from '../lib/fixtures'
 
 const sel = async (a: App) => (await a.state()).selection
@@ -213,7 +214,7 @@ test.describe('perf HUD, context menu, board menu', () => {
 
 test.describe('gesture tour', () => {
   async function startTour(app: App) {
-    await app.open(); await app.exactCursor()
+    await app.open({ hand: 'default' }); await app.exactCursor() // the tour has `ui` and `radial` steps (§12.13): product hand defaults
     const ids = await seedThree(app)
     await app.page.evaluate(() => window.__hands.select([]))
     await app.page.getByTestId('board-menu').click(); await app.page.getByTestId('menu-tutorial').click()
@@ -229,26 +230,32 @@ test.describe('gesture tour', () => {
     await expect(page.getByTestId('coach-step')).not.toHaveAttribute('data-step', 'show')
   })
 
-  test('steps complete when the gesture is performed synthetically; close and reopen', async ({ app, page }) => {
+  test('steps complete when the gesture is performed synthetically (whatever steps the tour has: show … pose); close and reopen', async ({ app, page }) => {
     const ids = await startTour(app)
-    const step = page.getByTestId('coach-step')
     const h = app.newDriver({ realtime: true })
-    const expectStep = (s: string) => expect(step).toHaveAttribute('data-step', s, { timeout: 8000 })
+    const fitBtn = await (async () => { const r = (await page.getByTestId('btn-fit').boundingBox())!; return { x: r.x + r.width / 2, y: r.y + r.height / 2 } })()
     // the hand is lowered after each step so the tour's auto-advance timer can run (see the test above for the bug)
     const lower = async () => { await h.dropHand(undefined, 3); await h.noHands(100) }
-    await h.move({ x: 1000, y: 650 }, { ms: 0 }); await h.idle(500); await lower()
-    await expectStep('hover'); await h.move(ids.pos.a, { ms: 100 }); await h.idle(600); await lower()
-    await expectStep('move'); await h.pinchDrag(ids.pos.a, { x: ids.pos.a.x + 60, y: ids.pos.a.y }, { ms: 300 }); await lower()
-    await expectStep('pan'); await h.pinchDrag({ x: 1000, y: 650 }, { x: 900, y: 650 }, { ms: 300 }); await lower()
-    await expectStep('tap'); await h.tap({ x: 1000, y: 650 }); await lower()
-    await expectStep('zoom1'); await h.move({ x: 1000, y: 650 }, { ms: 100 }); await h.holdPose('middlePinch', 100); await h.dragTo({ x: 1000, y: 560 }, { ms: 300 }); await h.release(); await lower()
-    await expectStep('zoom2'); await h.twoHand({ center: { x: 1000, y: 600 }, spread: [150, 300], ms: 400 }); await lower()
-    await expectStep('pose'); await h.move({ x: 1000, y: 600 }, { ms: 100 }); await h.holdPose('victory', 800); await lower()
-    await expectStep('finished')
+    const seen = await walkTour(page, { h, ids, free: { x: 1000, y: 650 }, fitBtn, continuous: false }, lower, 8000)
+    expect(seen.slice(0, 5), 'the tour starts with the original five steps').toEqual(['show', 'hover', 'move', 'pan', 'tap'])
+    expect(seen.slice(-3), 'and ends with zoom1, zoom2, pose').toEqual(['zoom1', 'zoom2', 'pose'])
+    await expect(page.getByTestId('coach-step')).toHaveAttribute('data-step', 'finished')
     await page.getByTestId('coach-close').click()
     await expect(page.getByTestId('coach')).toBeHidden()
     await page.getByTestId('board-menu').click(); await page.getByTestId('menu-tutorial').click()
     await expect(page.getByTestId('coach')).toBeVisible()
+  })
+
+  test('M3: the step order is show, hover, move, pan, tap, ui, radial, zoom1, zoom2, pose, finished (next / back walk it without gestures)', async ({ app, page }) => {
+    await app.open()
+    await page.getByTestId('board-menu').click(); await page.getByTestId('menu-tutorial').click()
+    const seen: string[] = []
+    for (let i = 0; i < 10; i++) {
+      seen.push((await page.getByTestId('coach-step').getAttribute('data-step'))!)
+      await page.getByTestId('coach-next').click()
+    }
+    seen.push((await page.getByTestId('coach-step').getAttribute('data-step'))!)
+    expect(seen).toEqual(['show', 'hover', 'move', 'pan', 'tap', 'ui', 'radial', 'zoom1', 'zoom2', 'pose', 'finished'])
   })
 
   test('next / back navigate without performing gestures', async ({ app, page }) => {

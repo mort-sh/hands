@@ -133,4 +133,167 @@ test.describe('screenshots', () => {
     await play
     await page.keyboard.press('`')
   })
+
+  // ---- hand UI, radial menu and hand features (TEST_API §12) ----
+  // The suite's fixture opens in "legacy" mode (the §12 hand features forced off); these shots need the product defaults, so the tuning
+  // the fixture persisted is cleared and the app re-opened.
+  const reopen = async (app: App) => { await app.page.evaluate(() => localStorage.clear()); await app.open({ hand: 'default', snap: 'default' }) }
+  const centre = async (app: App, testid: string) => { const r = (await app.page.getByTestId(testid).boundingBox())!; return { x: r.x + r.width / 2, y: r.y + r.height / 2 } }
+
+  test('hand over the toolbar: target ring (hover) and pressed ring', async ({ app, page }) => {
+    await reopen(app)
+    await seedThree(app)
+    const h = app.hands
+    await h.move(await centre(app, 'btn-fit'), { ms: 0 }); await h.idle(300)
+    await shot(app, '22a-hand-toolbar-hover')
+    await h.pinchDown({ holdMs: 100 })
+    await shot(app, '22b-hand-toolbar-pressed')
+    await h.release({ holdMs: 100 })
+    await page.keyboard.press('Escape')
+  })
+
+  test('hand over a menu item (Radix highlight + target ring)', async ({ app, page }) => {
+    await reopen(app)
+    await seedThree(app)
+    const h = app.hands
+    await h.pinchClick(await centre(app, 'btn-add'))
+    await page.getByTestId('menu-add-url').waitFor(); await page.waitForTimeout(300)
+    await h.hoverAt(await centre(app, 'menu-add-url'))
+    await shot(app, '22c-hand-menu-item')
+  })
+
+  test('radial menu: item context, canvas context, scrub', async ({ app, page }) => {
+    await reopen(app)
+    const ids = await seedThree(app)
+    await page.evaluate(() => window.__hands.select([]))
+    const h = app.hands
+    const polar = (o: { x: number; y: number }, a: number, r: number) => ({ x: o.x + Math.sin(a) * r, y: o.y - Math.cos(a) * r })
+    // item
+    await h.move(ids.pos.b, { ms: 0 }); await h.idle(200); await h.pinchDown({ holdMs: 100 }); await h.pinchHold(480)
+    let r = (await app.state()).radial!
+    await h.move(polar(r.origin, r.slices.find((s) => s.id === 'duplicate')!.angle, 62), { ms: 100 }); await h.idle(100)
+    await shot(app, '23a-radial-item')
+    // scrub: opacity
+    await h.move(polar(r.origin, r.slices.find((s) => s.id === 'opacity')!.angle, 112), { ms: 100 })
+    const at = (await app.state()).hands[0]!.uiCursor
+    await h.move({ x: at.x - 90, y: at.y }, { ms: 200 }); await h.idle(100)
+    await shot(app, '23c-radial-scrub-opacity')
+    await page.keyboard.press('Escape'); await h.release({ holdMs: 100 }); await h.dropHand(undefined, 2); await h.noHands(300)
+    // canvas
+    await h.move({ x: 1050, y: 470 }, { ms: 0 }); await h.idle(200); await h.pinchDown({ holdMs: 100 }); await h.pinchHold(480)
+    r = (await app.state()).radial!
+    await h.move(polar(r.origin, r.slices.find((s) => s.id === 'fit')!.angle, 62), { ms: 100 }); await h.idle(100)
+    await shot(app, '23b-radial-canvas')
+    await page.keyboard.press('Escape'); await h.release({ holdMs: 100 })
+  })
+
+  test('select mode chip', async ({ app, page }) => {
+    await reopen(app)
+    const ids = await seedThree(app)
+    await page.evaluate((ids) => { window.__hands.select(ids); window.__hands.runAction('select-mode') }, [ids.a, ids.b])
+    await shot(app, '24-select-mode-chip')
+    await page.keyboard.press('Escape')
+  })
+
+  test('drag dock: the toolbar turns into delete / duplicate / send back; delete armed', async ({ app, page }) => {
+    await reopen(app)
+    const ids = await seedThree(app)
+    const h = app.hands
+    await h.move(ids.pos.b, { ms: 0 }); await h.idle(200); await h.pinchDown({ holdMs: 100 })
+    await h.play(h.track([{ x: ids.pos.b.x + 30, y: ids.pos.b.y + 20 }, { x: ids.pos.b.x + 60, y: ids.pos.b.y + 40 }], { pose: 'pinch' }))
+    await page.getByTestId('drag-dock').waitFor()
+    await shot(app, '25a-drag-dock')
+    const c = await centre(app, 'dock-delete')
+    await h.play(h.track([{ x: (ids.pos.b.x + c.x) / 2, y: (ids.pos.b.y + c.y) / 2 }, c], { pose: 'pinch' }))
+    await h.play(h.hold(400))
+    await shot(app, '25b-drag-dock-armed')
+    await h.release({ holdMs: 100 }); await page.evaluate(() => window.__hands.undo())
+  })
+
+  test('tutorial: the two new cards (use the buttons, hold for the menu)', async ({ app, page }) => {
+    await reopen(app)
+    await page.keyboard.press('?')
+    await page.locator('[data-testid="tutorial-card"][data-card="buttons"]').scrollIntoViewIfNeeded()
+    await shot(app, '26a-tutorial-buttons-radial')
+    await page.locator('[data-testid="tutorial-card"][data-card="buttons"]').screenshot({ path: `${OUT}/26b-tutorial-card-buttons.png` })
+    await page.locator('[data-testid="tutorial-card"][data-card="radial"]').screenshot({ path: `${OUT}/26c-tutorial-card-radial.png` })
+  })
+
+  test('settings: the new gesture and tracking rows', async ({ app, page }) => {
+    await reopen(app)
+    await page.keyboard.press('ControlOrMeta+,'); await page.getByTestId('settings-tab-gestures').click()
+    await page.getByTestId('setting-dock').scrollIntoViewIfNeeded()
+    await shot(app, '27a-settings-gestures-new-rows')
+    await page.getByTestId('settings-tab-tracking').click()
+    await page.getByTestId('setting-hand-ui').scrollIntoViewIfNeeded()
+    await shot(app, '27b-settings-tracking-hand-ui-rows')
+    await page.getByTestId('setting-pinch-grace').scrollIntoViewIfNeeded()
+    await shot(app, '27c-settings-tracking-pinch-grace')
+  })
+
+  test('tour: the new ui and radial steps', async ({ app, page }) => {
+    await reopen(app)
+    await seedThree(app)
+    await page.getByTestId('board-menu').click(); await page.getByTestId('menu-tutorial').click()
+    for (let i = 0; i < 12 && (await page.getByTestId('coach-step').getAttribute('data-step')) !== 'ui'; i++) await page.getByTestId('coach-next').click()
+    await shot(app, '28a-coach-ui-step')
+    await page.getByTestId('coach-next').click()
+    await shot(app, '28b-coach-radial-step')
+  })
+
+  test('settings: Fine-tuning groups', async ({ app, page }) => {
+    await reopen(app)
+    await page.keyboard.press('ControlOrMeta+,'); await page.getByTestId('settings-tab-gestures').click()
+    await page.getByTestId('setting-dock-arm-ms').scrollIntoViewIfNeeded()
+    await shot(app, '27d-settings-gestures-fine-tuning')
+    await page.getByTestId('settings-tab-tracking').click()
+    await page.getByTestId('setting-scroll-slop').scrollIntoViewIfNeeded()
+    await shot(app, '27e-settings-tracking-fine-tuning')
+  })
+
+  test('first-use hints: "Pinch to press" over the toolbar, "Pinch & hold for menu" on the board', async ({ app, page }) => {
+    await reopen(app)
+    await seedThree(app)
+    const h = app.hands
+    await h.move(await centre(app, 'btn-fit'), { ms: 0 }); await h.idle(400)
+    await shot(app, '29a-hint-pinch-to-press')
+    await h.dropHand(undefined, 3); await h.noHands(300)
+    await h.move({ x: 1000, y: 470 }, { ms: 0 }); await h.idle(2800)
+    await shot(app, '29b-hint-pinch-and-hold-for-menu')
+  })
+
+  test('light image underneath: radial menu, cursor hint and hover ring over yellow', async ({ app, page }) => {
+    await reopen(app)
+    const id = await addAt(app, 'yellow', { x: 700, y: 400 }, 1)
+    await page.evaluate((id) => window.__hands.select([id]), id)
+    const h = app.hands
+    await h.move({ x: 700, y: 400 }, { ms: 0 }); await h.idle(200); await h.pinchDown({ holdMs: 100 }); await h.pinchHold(700)
+    await h.move({ x: 700 - 60 * Math.sin(Math.PI / 4), y: 400 - 60 * Math.cos(Math.PI / 4) }, { ms: 100 }); await h.idle(400)
+    await shot(app, '30a-radial-over-light-image')
+    await h.release({ holdMs: 200 }); await page.keyboard.press('Escape')
+    await h.dropHand(undefined, 3); await h.noHands(300)
+    await h.move({ x: 700, y: 400 }, { ms: 0 }); await h.idle(250); await h.pinchDown({ holdMs: 100 }); await h.play(h.track([{ x: 730, y: 410 }, { x: 760, y: 420 }], { pose: 'pinch' }))
+    await shot(app, '30b-move-hint-over-light-image')
+  })
+
+  test('light image underneath: radial chips (open, arming a command), cursor', async ({ app, page }) => {
+    await reopen(app)
+    const id = await addAt(app, 'yellow', { x: 700, y: 400 }, 1)
+    await page.evaluate((id) => window.__hands.select([id]), id)
+    const h = app.hands
+    await h.move({ x: 700, y: 400 }, { ms: 0 }); await h.idle(200); await h.pinchDown({ holdMs: 100 }); await h.pinchHold(700)
+    await shot(app, '30c-radial-chips-over-light-image')
+    const r = (await app.state()).radial!
+    const dup = r.slices.find((x) => x.id === 'duplicate')!
+    await h.move({ x: r.origin.x + Math.sin(dup.angle) * 62, y: r.origin.y - Math.cos(dup.angle) * 62 }, { ms: 100 }); await h.idle(170)
+    await shot(app, '30d-radial-arming-over-light-image')
+  })
+
+  test('hand over the top-bar board menu: target ring and first-use hint beside it', async ({ app }) => {
+    await reopen(app)
+    await seedThree(app)
+    const h = app.hands
+    await h.move(await centre(app, 'board-menu'), { ms: 0 }); await h.idle(400)
+    await shot(app, '22d-hand-topbar-hover')
+  })
 })

@@ -177,3 +177,64 @@ test.describe('load', () => {
     void app
   })
 })
+
+test.describe('hand-UI latency (§12)', () => {
+  test.beforeEach(async ({ app }) => { await app.open({ hand: 'default', snap: false }); await app.exactCursor() })
+
+  test('radial open: the push of the hold-complete frame → menu in the DOM / next paint; hand click: engage frame → pointerdown, release frame → click', async ({ app, page }) => {
+    await addAt(app, 'red', { x: 400, y: 300 })
+    const fit = (await page.getByTestId('btn-fit').boundingBox())!
+    const res = await page.evaluate(async ({ fx, fy }) => {
+      const hook = window.__hands
+      const ch = new MessageChannel()
+      const afterPaint = () => new Promise<number>((resolve) => requestAnimationFrame(() => { ch.port1.onmessage = () => resolve(performance.now()); ch.port2.postMessage(0) }))
+      const out = { radialDom: [] as number[], radialPaint: [] as number[], radialFrames: [] as number[], down: [] as number[], downFrames: [] as number[], click: [] as number[], clickFrames: [] as number[] }
+      let tDown = 0, tClick = 0
+      const btn = document.querySelector('[data-testid="btn-fit"]')!
+      btn.addEventListener('pointerdown', () => { tDown = performance.now() })
+      btn.addEventListener('click', () => { tClick = performance.now() })
+      let t = 5_000_000
+      const push = (pose: 'open' | 'pinch', x: number, y: number) => { t += 33.3; const s = performance.now(); hook.pushFrame({ t, hands: [{ handedness: 'Right', pose, x, y }] }); return s }
+      for (let rep = 0; rep < 12; rep++) {
+        // radial: open hand 8 frames, pinch and hold until the menu state appears
+        hook.pushFrame({ t: (t += 400), hands: [] })
+        for (let i = 0; i < 8; i++) push('open', 700, 300)
+        let n = 0, tPush = 0
+        while (!hook.getState().radial && n < 60) { tPush = push('pinch', 700, 300); n++ }
+        let waited = 0
+        while (!document.querySelector('[data-testid="radial-menu"]') && waited < 200) { await new Promise((r) => requestAnimationFrame(() => r(0))); waited++ }
+        out.radialDom.push(performance.now() - tPush); out.radialPaint.push((await afterPaint()) - tPush); out.radialFrames.push(n)
+        hook.pushFrame({ t: (t += 33), hands: [] }); hook.pushFrame({ t: (t += 700), hands: [] })
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await new Promise((r) => requestAnimationFrame(() => r(0)))
+        if (hook.getState().radial) throw new Error('radial did not close')
+        // click: hover the Fit button, pinch (engage → pointerdown), release (→ click)
+        hook.pushFrame({ t: (t += 400), hands: [] })
+        for (let i = 0; i < 8; i++) push('open', fx, fy)
+        tDown = 0; tClick = 0
+        let k = 0, tp = 0
+        while (!tDown && k < 20) { tp = push('pinch', fx, fy); k++ }
+        out.down.push(tDown ? tDown - tp : NaN); out.downFrames.push(k)
+        let j = 0, tr = 0
+        while (!tClick && j < 20) { tr = push('open', fx, fy); j++ }
+        out.click.push(tClick ? tClick - tr : NaN); out.clickFrames.push(j)
+      }
+      return out
+    }, { fx: fit.x + fit.width / 2, fy: fit.y + fit.height / 2 })
+    const med = (a: number[]) => pct(a.filter((x) => !Number.isNaN(x)), 0.5)
+    const p95 = (a: number[]) => pct(a.filter((x) => !Number.isNaN(x)), 0.95)
+    const stats = {
+      radialPushToDomMs: { p50: med(res.radialDom), p95: p95(res.radialDom) }, radialPushToPaintMs: { p50: med(res.radialPaint), p95: p95(res.radialPaint) },
+      radialHoldFramesAfterEngage: med(res.radialFrames),
+      engageToPointerdownMs: { p50: med(res.down), p95: p95(res.down) }, framesFromFirstPinchFrameToPointerdown: med(res.downFrames),
+      releaseToClickMs: { p50: med(res.click), p95: p95(res.click) }, framesFromFirstOpenFrameToClick: med(res.clickFrames),
+      missed: [...res.down, ...res.click].filter((x) => Number.isNaN(x)).length,
+    }
+    await report('hand-ui-latency', stats)
+    recordMetric('hand-ui-latency', { radialDomP50Ms: stats.radialPushToDomMs.p50, radialDomP95Ms: stats.radialPushToDomMs.p95, radialPaintP50Ms: stats.radialPushToPaintMs.p50, radialPaintP95Ms: stats.radialPushToPaintMs.p95, downP50Ms: stats.engageToPointerdownMs.p50, downP95Ms: stats.engageToPointerdownMs.p95, downFrames: stats.framesFromFirstPinchFrameToPointerdown, clickP50Ms: stats.releaseToClickMs.p50, clickP95Ms: stats.releaseToClickMs.p95, clickFrames: stats.framesFromFirstOpenFrameToClick })
+    test.info().annotations.push({ type: 'hand-ui-latency', description: JSON.stringify(stats) })
+    expect(stats.missed, 'every pinch produced a pointerdown and a click').toBe(0)
+    expect(stats.radialPushToDomMs.p95).toBeLessThan(MAX_PAINT_MS)
+    expect(stats.engageToPointerdownMs.p95).toBeLessThan(MAX_PUSH_MS)
+    expect(stats.releaseToClickMs.p95).toBeLessThan(MAX_PUSH_MS)
+  })
+})

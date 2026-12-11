@@ -1,6 +1,8 @@
 # E2E findings
 
-**Round 5 (closing, after the polish round): tree hash `464b7490d19f`** (same method, `.snapshot/HASH`). Round 4 was `6a0079da273d`.
+**Round 9 (release): tree hash `7d80bf7c153b`** — no open bugs; every project passes (see `RESULTS.md`). Round 8 was `2774caab432f` — every project passes (see `RESULTS.md`). Round 7 was `e4476d7bc409`.
+
+**Round 7 (closing, M1–M3 all live): tree hash `e4476d7bc409`** — every project passes (see `RESULTS.md`); bugs 14 and 15 verified fixed on chromium, firefox and webkit. Round 6 was `3656e908805f` (found 14 and 15).
 
 **Round 4 (snapping, pinch v2, tutorial): tree hash `6a0079da273d`** (same hash method, stored in `.snapshot/HASH`; the intermediate `f7f314a1e588` was replaced after the doc clarifications). No app bugs found; numbering for new bugs continues at 13.
 
@@ -12,7 +14,11 @@ Severity: **high** = broken contract behaviour users hit · **medium** = contrac
 
 ## Open bugs
 
-None (round 4: nothing found on any engine). Bugs 10–12 are fixed (below).
+**None** (rounds 7–9, tree hashes `e4476d7bc409`, `2774caab432f`, `7d80bf7c153b`). Bugs 14 and 15 are fixed (below); the doc contradiction of round 6 (SPEC_GAPS 72) was ruled on and the unedited test passes. The only things left are polish observations in `screenshots/NOTES.md` (round 7) and SPEC_GAPS 84–86.
+
+### Test mistakes found in round 6 (kept so they are not mistaken for app bugs)
+
+Radial hand tests pushed instead of dwelling; `listRadial('item')` targets = the *selection*; `historyDepth()` walks undo/redo and re-selects; a still hold ≥ 500 ms within 10 px opens the radial; the coach card is chrome; controls in a scrolling dialog must settle before a press; regrab needs a release speed ≥ 30 px/s; latched-scrub key races; reduced-motion clamps to 0.01 ms; float32 smoothing tolerance.
 
 ## Fixed (verified on `df0ab2d27070`)
 
@@ -33,6 +39,8 @@ Every regression spec below passes on every engine it runs on (full runs: chromi
 | 11 | Outside click on the help sheet left focus on `<body>` | `m3-contract` › help sheet: an outside click returns focus to the opener (3 engines) |
 | 12 | Closing the tour with the mouse left focus on `<body>` | `m3-contract` › tour focus (3 engines) |
 | 13 | `camera consent: Escape returns focus to the opener` flaked (seen 3×): Escape right after a dialog opens was swallowed by a stale tooltip layer of the opener; the spec had a wait-for-focus workaround | `m3-contract` › Escape right after the consent dialog opens, 20× at 6× CPU throttling (chromium); › Escape in a settings dropdown closes only the dropdown; the workaround was removed from the generic focus-return test (verified on `464b7490d19f`, `--repeat-each=3`: 516/516) |
+| 14 | `getState().regrab` stayed open through a pointer drag (and through every other "another input" event) and the re-pinch resumed the old drag (§12.3.1) | `m5-grab-invariant` › "regrab window closes at once on …" ×11 (bare press, wheel, key, arrow key, pointer drag, right press, selection change, undo, pause, board switch, `regrab.enabled = false`), › bare modifiers keep it, › hand press on chrome closes it — 3 engines, verified on `e4476d7bc409` |
+| 15 | UI-pointer owner was sticky and ignored `dominantHand` / lower id | `m5-hand-ui` › "UI pointer ownership" rules 1–5, one test each (press keeps it; dominant owns incl. after the setting changes; `'either'` keeps the owner; pinching takes it over / swallowed under a dominant owner; owner leaving hands it over on that frame) + lower id on simultaneous arrival — 3 engines |
 
 Also verified from the final contract (all passing): error boundary (`triggerRenderError` → `error-fallback`, `getLastError` `{source:'runtime'}`, `error-reload` restores the board), hotkeys right after closing an overlay (`Escape` then `⌘,` / `?` / `h` / `g`), non-modal menus (outside press reaches the board), input-modality rings, toasts above the toolbar, per-tab settings titles, "Move the cursor" help wording, keycaps, selection bar never over a handle / never over an image after fit-all (3 viewports), tracker errors (single `tracker-retry`, no `camera-preview`, `getLastError` `{source:'tracker'}`), motion-aware pinch release (§5.3), frame smoothing (`getPerf().smoothing`, `hud-smoothing`, `setting-upsample`).
 

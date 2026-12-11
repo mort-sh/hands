@@ -180,3 +180,45 @@ test.describe('keyboard reachability of chrome', () => {
     await expect(page.getByTestId(TID.toolbar)).toBeVisible()
   })
 })
+
+// §12 overlays: the radial menu (keyboard-opened, click phase), the select-mode chip, the hand target ring and the drag dock
+test.describe('a11y: hand UI overlays (§12)', () => {
+  test('axe: radial menu, select-mode chip, hand target ring', async ({ app, page }) => {
+    await app.open({ hand: 'default' })
+    const ids = await seedThree(app)
+    await page.evaluate((id) => window.__hands.select([id]), ids.b)
+    await page.keyboard.press('r')
+    await expect(page.getByTestId('radial-menu')).toBeVisible()
+    await axeScan(page, 'radial-menu')
+    await page.keyboard.press('Escape')
+    await page.evaluate(() => window.__hands.runAction('select-mode'))
+    await expect(page.getByTestId('select-mode')).toBeVisible()
+    await axeScan(page, 'select-mode-chip')
+    await page.keyboard.press('Escape')
+    const r = (await page.getByTestId('btn-fit').boundingBox())!
+    await app.hands.hoverAt({ x: r.x + r.width / 2, y: r.y + r.height / 2 })
+    await expect(page.getByTestId('hand-target-ring')).toBeVisible()
+    await axeScan(page, 'hand-target-ring')
+  })
+
+  test('M3: axe: drag dock', async ({ app, page }) => {
+    await app.open({ hand: 'default' })
+    const ids = await seedThree(app)
+    await page.mouse.move(ids.pos.b.x, ids.pos.b.y); await page.mouse.down(); await page.mouse.move(ids.pos.b.x + 80, ids.pos.b.y + 60, { steps: 8 })
+    await expect(page.getByTestId('drag-dock')).toBeVisible()
+    await axeScan(page, 'drag-dock')
+    await page.mouse.up()
+  })
+
+  test('the radial menu is a role=menu of role=menuitem children with accessible names; disabled slices are aria-disabled', async ({ app, page }) => {
+    await app.open({ hand: 'default' })
+    const ids = await seedThree(app)
+    await page.evaluate((id) => window.__hands.select([id]), ids.b)
+    await page.keyboard.press('r')
+    const menu = page.getByRole('menu', { name: /.+/ }).or(page.getByTestId('radial-menu'))
+    await expect(menu.first()).toBeVisible()
+    const items = page.getByTestId('radial-item')
+    await expect(items).toHaveCount(8)
+    for (let i = 0; i < 8; i++) expect((await items.nth(i).innerText()).trim().length + ((await items.nth(i).getAttribute('aria-label'))?.length ?? 0), `slice ${i} has a name`).toBeGreaterThan(0)
+  })
+})

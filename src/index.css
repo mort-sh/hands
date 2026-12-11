@@ -4,6 +4,17 @@
 @import "@fontsource-variable/geist";
 
 @custom-variant dark (&:is(.dark *));
+/* The hand cursor targets a control with [data-hand-hover] (synthetic events never set :hover). */
+@custom-variant hover {
+  @media (hover: hover) {
+    &:hover {
+      @slot;
+    }
+  }
+  &[data-hand-hover] {
+    @slot;
+  }
+}
 
 @theme inline {
   --font-heading: var(--font-sans);
@@ -114,8 +125,56 @@
       backdrop-filter: blur(16px) saturate(1.2);
     }
   }
+  /*
+   * Radial menu chips and centre disc (src/ui/RadialMenu.tsx): nearly opaque, so their labels stay
+   * readable over any image (busy text, white, yellow). Must follow .island to win over it.
+   */
+  .radial-chip {
+    background: oklch(0.19 0.01 265 / 0.97);
+    backdrop-filter: blur(20px) saturate(1.1);
+  }
+  /* Hand arming progress of the highlighted chip: its border fills clockwise (--arm 0–1). */
+  .radial-chip[data-slice]::after {
+    content: '';
+    position: absolute;
+    inset: -6px;
+    border-radius: 18px;
+    padding: 3px;
+    background: conic-gradient(var(--primary) calc(var(--arm, 0) * 1turn), transparent 0);
+    -webkit-mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+  }
   .tabular {
     font-variant-numeric: tabular-nums;
+  }
+  /* Outline of the control the hand cursor targets (src/app/handUi.ts); above every layer. */
+  .hand-target-ring {
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: 2147483646;
+    pointer-events: none;
+    box-shadow:
+      0 0 0 2px var(--primary),
+      0 0 0 4px oklch(0.12 0.01 265 / 0.6);
+  }
+  .hand-target-ring--pressed {
+    box-shadow:
+      0 0 0 3px var(--primary),
+      0 0 0 5px oklch(0.12 0.01 265 / 0.6);
+  }
+  /* Hand cursors (src/engine/handLayer.ts): above all chrome, dialogs and toasts. */
+  .hand-layer {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 2147483647;
+    pointer-events: none;
   }
 }
 
@@ -182,6 +241,30 @@ html[data-modality='pointer'] :is([data-slot='button']:not([data-variant='outlin
 .tut-ring { stroke-dashoffset: 0; animation-name: tut-ring; }
 .tut-guide { animation-name: tut-guide; }
 .tut-snap { animation-name: tut-snap; }
+.tut-press { animation-name: tut-press; }
+.tut-menu { animation-name: tut-menu; }
+.tut-pick { animation-name: tut-pick; }
+.tut-reach { animation-name: tut-reach; }
+@keyframes tut-press {
+  0%, 22% { opacity: 0.15; }
+  28%, 70% { opacity: 1; }
+  76%, 100% { opacity: 0.15; }
+}
+@keyframes tut-menu {
+  0%, 28% { transform: scale(0.6); opacity: 0; }
+  38%, 86% { transform: scale(1); opacity: 1; }
+  100% { transform: scale(1); opacity: 0; }
+}
+@keyframes tut-pick {
+  0%, 50% { opacity: 0; }
+  60%, 86% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@keyframes tut-reach {
+  0%, 42% { transform: translate(0, 0); }
+  56%, 86% { transform: translate(0, -8px); }
+  100% { transform: translate(0, 0); }
+}
 @keyframes tut-drop {
   0% { transform: translateY(-16px); opacity: 0; }
   22%, 82% { transform: translateY(0); opacity: 1; }

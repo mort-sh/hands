@@ -7,7 +7,10 @@ import type { Vec2 } from '../engine/math';
 import { PerfStats } from '../engine/perf';
 import { type BoardSummary, Persistence } from '../engine/persistence';
 import { PointerController } from '../engine/pointer';
+import { HandLayer } from '../engine/handLayer';
 import { type OverlaySource, Renderer } from '../engine/renderer';
+import { HandUi } from './handUi';
+import { createRadialHost } from './radialSlices';
 import { type BoardRecord, serializeBoard } from '../engine/serialize';
 import { Emitter, Store } from '../engine/store';
 import type { FrameDriver } from '../tracking/cameraTracker';
@@ -76,6 +79,8 @@ const CONSENT_KEY = 'hands.cameraConsent';
 const HUD_KEY = 'hands.hud';
 const PREVIEW_HIDDEN_KEY = 'hands.previewHidden';
 const TOURED_KEY = 'hands.toured';
+/** Keys that alone are not "another input" for the regrab window (§12.3.1). */
+const MODIFIER_KEYS: Record<string, true> = { Shift: true, Control: true, Alt: true, Meta: true, CapsLock: true, Fn: true };
 
 function readFlag(key: string): boolean {
   try {
@@ -141,6 +146,8 @@ export class App {
   });
   renderer: Renderer | null = null;
   pointer: PointerController | null = null;
+  /** Hand cursor → DOM chrome (null until mounted). */
+  handUi: HandUi | null = null;
   private simulator: HandSimulator | null = null;
   lastError: AppError | null = null;
   /** Toasts raised before the chrome mounted (boot-time storage problems) wait here. */
@@ -163,6 +170,7 @@ export class App {
     this.hands = new HandsController(this.editor, this.overlay, config.source, this.perf);
     // The editor reads the persisted snap settings in place (setTuning merges into this object).
     this.editor.snapSettings = this.hands.tuning.snap;
+    this.editor.dock.settings = this.hands.tuning.dock;
     if (this.hands.pinchMigration === 'custom') {
       this.toast(
         `Pinch detection is tighter now: it releases as soon as your fingers part. Your custom pinch sensitivity (${this.hands.tuning.pinch.enter.toFixed(2)}) was kept — Settings › Tracking has a live meter to retune it.`,
@@ -208,6 +216,15 @@ export class App {
       }
     });
     this.editor.events.on('history', (e) => this.announcer.emit('say', `${e.kind === 'undo' ? 'Undid' : 'Redid'} ${e.label.toLowerCase()}`));
+    this.editor.events.on('dock', (e) => {
+      const n = `${e.count} image${e.count === 1 ? '' : 's'}`;
+      const label = e.target === 'delete' ? `Deleted ${n}` : e.target === 'duplicate' ? `Duplicated ${n}` : `Sent ${n} to back`;
+      this.toast(label, { kind: 'info', id: 'dock-drop', action: { label: 'Undo', onClick: () => this.editor.undo() } });
+      this.announce(label);
+    });
+    this.hands.radial.host = createRadialHost(this);
+    // Enabled slices follow the board while the menu is open (undo, a toast's Undo, …).
+    this.editor.events.on('data', () => this.hands.radial.refresh());
     this.hands.events.on('gesture', (e) => {
       if (e.type === 'pose') this.runPoseAction(e.pose, e.action);
     });
@@ -391,7 +408,7 @@ export class App {
     }
     if (first) {
       writeFlag(TOURED_KEY, true);
-      this.toast('Hand control is on. Want a one-minute tour of the gestures?', {
+      this.toast('Hand control is on. Pinch any button to press it; pinch and hold on the board for the menu. Want a one-minute tour?', {
         kind: 'info',
         id: 'tour-offer',
         action: { label: 'Start tour', onClick: () => this.uiEvents.emit('start-tutorial', undefined) },
@@ -438,6 +455,48 @@ export class App {
       action: changed ? { label: 'Undo', onClick: () => this.editor.undo() } : undefined,
     });
     this.announce(label);
+  }
+
+  // ── radial menu ───────────────────────────────────────────────────────
+
+  /** `R` / palette: opens the radial in its click phase, or closes it. */
+  toggleRadial(): void {
+    if (this.hands.radial.isOpen) this.hands.radial.close(false);
+    else this.openRadial();
+  }
+
+  /**
+   * Opens the radial menu like `R` (§12.4.1): at (x, y), else the last pointer position over the
+   * canvas, else the selection's centre, else the viewport centre; item context when the selection
+   * is non-empty. Ignored while a pointer drag or hand gesture runs.
+   */
+  openRadial(opts: { x?: number; y?: number; context?: 'item' | 'canvas' } = {}): void {
+    const ed = this.editor;
+    if (ed.pointerActive || ed.gestureActive) return;
+    let x = opts.x;
+    let y = opts.y;
+    if (x === undefined || y === undefined) {
+      const p = this.pointer?.lastPointer;
+      const r = { x: 0, y: 0, width: 0, height: 0 };
+      if (p) ({ x, y } = p);
+      else if (ed.board.selection.length && ed.board.bounds(r, ed.board.selection)) {
+        ({ x, y } = this.worldToScreen({ x: r.x + r.width / 2, y: r.y + r.height / 2 }));
+      } else {
+        x = ed.viewport.width / 2;
+        y = ed.viewport.height / 2;
+      }
+    }
+    const context = opts.context ?? (ed.board.selection.length ? 'item' : 'canvas');
+    this.hands.radial.open(context, context === 'item' ? ed.board.selection : [], 'keyboard', x, y);
+  }
+
+  /** Next / previous board in `listBoards()` order (newest first), wrapping. */
+  async cycleBoard(dir: 1 | -1): Promise<void> {
+    const boards = await this.persistence.listBoards();
+    if (boards.length < 2) return;
+    const i = boards.findIndex((b) => b.id === this.persistence.boardId);
+    const next = boards[(i + dir + boards.length) % boards.length]!;
+    await this.switchBoard(next.id);
   }
 
   // ── view helpers ──────────────────────────────────────────────────────
@@ -523,10 +582,40 @@ export class App {
     const ed = this.editor;
     const renderer = new Renderer(canvas, ed, this.images, this.overlay, this.perf);
     this.renderer = renderer;
+    // Hand cursors live on their own canvas above every layer of chrome (dialogs, toasts).
+    const handCanvas = document.createElement('canvas');
+    handCanvas.className = 'hand-layer';
+    handCanvas.dataset.testid = 'hand-layer';
+    handCanvas.dataset.handStatic = '';
+    handCanvas.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(handCanvas);
+    const handLayer = new HandLayer(handCanvas, ed, this.overlay);
+    handLayer.radial = this.hands.radial;
+    renderer.handLayer = handLayer;
+    const handUi = new HandUi(ed, this.hands.tuning);
+    handUi.onClick = (testid) => this.hands.events.emit('gesture', { type: 'ui-click', testid });
+    this.handUi = handUi;
+    this.hands.ui = handUi;
+    // Any real (trusted) press, wheel or key from another input closes the hand's regrab window
+    // (§12.3.1), wherever it lands — canvas or chrome. Hand-UI events are synthetic (untrusted),
+    // bare modifier keys (⌘ to place freely, …) do not count, and while "simulate hand with
+    // mouse" is on the mouse *is* the hand.
+    const foreign = (e: Event) => {
+      if (e.isTrusted && !this.chrome.get().simulate) ed.interruptHands();
+    };
+    window.addEventListener('pointerdown', foreign, true);
+    window.addEventListener('wheel', foreign, { capture: true, passive: true });
+    window.addEventListener('keydown', (e) => !MODIFIER_KEYS[e.key] && foreign(e), true);
+    this.hands.actionLabel = (a) => actionById(a).label;
     const pointer = new PointerController(canvas, ed, this.overlay);
     pointer.onContextMenu = (x, y, itemId) => this.uiEvents.emit('context-menu', { x, y, itemId });
+    pointer.radial = this.hands.radial;
+    pointer.tuning = this.hands.tuning;
     this.pointer = pointer;
-    renderer.beforeFrame = () => this.hands.renderTick();
+    renderer.beforeFrame = (now) => {
+      this.hands.renderTick();
+      pointer.tick(now);
+    };
     renderer.onFrame = () => {
       if (!this.firstFrame && this.restored) {
         this.firstFrame = true;
@@ -649,8 +738,12 @@ export class App {
       this.simulator = null;
       pointer.dispose();
       renderer.dispose();
+      this.hands.ui = null;
+      handUi.dispose();
+      handCanvas.remove();
       this.renderer = null;
       this.pointer = null;
+      this.handUi = null;
     };
     this.cleanup.push(dispose);
     return dispose;
